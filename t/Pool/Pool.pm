@@ -1,6 +1,9 @@
 package Test::Pool;
 BEGIN { $INC{'Test/Pool.pm'} = __FILE__ }
 
+use FindBin qw/$Bin/;
+use lib "$Bin/../lib";
+
 # These pool tests build, clone, start, and stop many servers in sequence. On a
 # slow or loaded host (e.g. a CPAN smoke box) the library's default start
 # timeout is too tight and the test spuriously fails. Ask for a generous one
@@ -18,6 +21,7 @@ BEGIN {
 }
 
 use Test2::V0 -target => 'DBIx::QuickDB::Pool';
+use QDB::Installs qw/skip_remaining_on_resource_error/;
 use File::Spec;
 use File::Temp qw/tempdir/;
 use Time::HiRes qw/time/;
@@ -168,6 +172,13 @@ sub db_or_skip {
     my $ok = eval { @out = db(@_); 1 };
     return wantarray ? @out : $out[0] if $ok;
     my $err = $@;
+
+    # PostgreSQL 9.3 can expose an IPC allocation failure only after its
+    # socket briefly appeared, which puts this error in the middle of the
+    # Pool body. A skip-all plan is invalid after prior assertions; emit one
+    # normal skip and let t/Pool/postgresql.t catch the dedicated sentinel.
+    skip_remaining_on_resource_error($err) if $driver eq 'PostgreSQL';
+
     skipall_on_resource_error($err);
     die $err;
 }
@@ -205,11 +216,7 @@ my $start = time();
 # This is the first server built from scratch (initdb + start). On a smoke host
 # already out of System V semaphores/shared memory it fails right here; treat
 # that as a skip (environment limit), not a failure. Any other error is real.
-my $base = eval { db($driver) };
-if (my $err = $@) {
-    skipall_on_resource_error($err);
-    die $err;
-}
+my $base = db_or_skip($driver);
 my $total = time() - $start;
 note(sprintf("Initialized DB from scratch in %.6f seconds", $total));
 
@@ -553,8 +560,14 @@ subtest instance_dir => sub {
         )
     );
 
-    my $db = eval { $one->fetch_db('xyz') };
-    if (my $err = $@) { skipall_on_resource_error($err); die $err }
+    my $db;
+    my $ok = eval { $db = $one->fetch_db('xyz'); 1 };
+    unless ($ok) {
+        my $err = $@;
+        skip_remaining_on_resource_error($err) if $driver eq 'PostgreSQL';
+        skipall_on_resource_error($err);
+        die $err;
+    }
     opendir(my $dh, $instdir) or die "Could not open dir: $!";
 
     my $found = 0;

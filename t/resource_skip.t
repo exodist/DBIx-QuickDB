@@ -1,9 +1,13 @@
 use strict;
 use warnings;
 
+use FindBin qw/$Bin/;
+use lib "$Bin/lib";
+use QDB::Installs qw/skip_remaining_on_resource_error is_resource_unavailable/;
+
 use Test2::V0;
 use Test2::Tools::QuickDB qw/get_db skipall_on_resource_error/;
-use Test2::API qw/intercept/;
+use Test2::API qw/context intercept/;
 
 # get_db()/Pool builds turn a host that has run out of System V IPC (semaphore
 # or shared-memory table exhaustion) into a skip_all rather than a failure --
@@ -21,7 +25,12 @@ DETAIL:  Failed system call was semget(104612, 17, 03600).
 HINT:  ... the system limit for the maximum number of semaphore sets (SEMMNI), or the system wide maximum number of semaphores (SEMMNS), would be exceeded.
 ERR
 
-my $shm_err = "DETAIL:  Failed system call was shmget(key=5432001, size=56, 03600).\nFATAL: could not create shared memory segment";
+my $shm_err = "DETAIL:  Failed system call was shmget(key=5432001, size=56, 03600).\nFATAL: could not create shared memory segment: No space left on device";
+
+my $sem_permission_err = <<'ERR';
+FATAL:  could not create semaphores: Permission denied
+DETAIL:  Failed system call was semget(5432015, 17, 03600).
+ERR
 
 subtest semaphore_error_skips => sub {
     my $events = intercept { skipall_on_resource_error($sem_err) };
@@ -44,6 +53,14 @@ subtest unrelated_error_does_not_skip => sub {
     my $events = intercept { $got = skipall_on_resource_error("some ordinary failure") };
     ok(!$got, "returns false for a non-resource error");
     ok(!(grep { $_->isa('Test2::Event::Plan') } @$events), "no skip plan emitted");
+};
+
+subtest actionable_semget_error_does_not_skip => sub {
+    my $got = 1;
+    my $events = intercept { $got = skipall_on_resource_error($sem_permission_err) };
+    ok(!$got, 'does not classify a semget permission failure as resource exhaustion');
+    ok(!(grep { $_->isa('Test2::Event::Plan') } @$events),
+        'did not emit a skip plan for the actionable failure');
 };
 
 subtest get_db_rethrows_real_errors => sub {
@@ -69,6 +86,29 @@ subtest get_db_skips_on_resource_error => sub {
     my ($plan) = grep { $_->isa('Test2::Event::Plan') && $_->facet_data->{plan}{skip} } @$events;
     ok($plan, "get_db emitted a skip_all on a semaphore-exhaustion build failure");
     like($plan->facet_data->{plan}{details}, qr/semaphore/i, "skip reason names semaphores");
+};
+
+subtest partial_pool_body_records_skip_and_sentinel => sub {
+    my $caught;
+    my $events = intercept {
+        my $ctx = context();
+        $ctx->pass('Pool assertions completed before resource exhaustion');
+        $ctx->release;
+
+        eval { skip_remaining_on_resource_error($sem_err); 1 };
+        $caught = $@;
+        die "resource helper did not throw its sentinel\n"
+            unless is_resource_unavailable($caught);
+    };
+
+    ok(is_resource_unavailable($caught), 'threw the dedicated resource-unavailable sentinel');
+
+    my ($skip) = grep { $_->isa('Test2::Event::Skip') } @$events;
+    ok($skip, 'emitted one ordinary skip after an earlier assertion');
+    like($skip->facet_data->{assert}->{details}, qr/remaining Pool checks unavailable/,
+        'skip makes the unavailable remainder visible');
+    ok(!(grep { $_->isa('Test2::Event::Plan') } @$events),
+        'did not emit an invalid mid-test skip-all plan');
 };
 
 done_testing;
