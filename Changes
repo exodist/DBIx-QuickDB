@@ -1,5 +1,7 @@
 {{$NEXT}}
 
+0.000057  2026-08-01 16:52:20-07:00 America/Los_Angeles
+
     - MariaDB bootstrap now uses the installation-matched vendor helper, when
       available, to create the complete system catalog; MariaDB 13.1 trigger
       DDL and information_schema.triggers no longer fail for lack of
