@@ -2,7 +2,7 @@ package DBIx::QuickDB::Driver;
 use strict;
 use warnings;
 
-our $VERSION = '0.000057';
+our $VERSION = '0.000058';
 
 use Carp qw/croak confess/;
 use File::Temp qw/tempdir/;
