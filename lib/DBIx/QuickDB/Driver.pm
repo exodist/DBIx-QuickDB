@@ -512,15 +512,15 @@ sub DESTROY {
         # handle sat out the full stop grace and then got escalated.
         $self->_disconnect_handles;
 
-        # eliminate() signals the watcher to stop the server and delete the data
-        # dir; destroying the watcher then blocks (via Watcher::wait) until the
-        # watcher process has exited, and the watcher reaps the server before it
-        # exits. So once $watcher is gone the server is gone too. We deliberately
-        # do NOT fall back to signalling a stored server pid here: after the
-        # watcher exits that pid may have been recycled to an unrelated process
-        # (the pid-reuse hazard), so a stray TERM/KILL could hit the wrong one.
+        # Explicitly wait after signalling. Relying on Watcher::DESTROY to wait
+        # is unsafe during Perl's END phase: destruction of the local watcher
+        # can be deferred until after this Driver::DESTROY returns, allowing
+        # cleanup() below to delete the data dir while the server is still
+        # shutting down. That strands MySQL mid-shutdown until the watcher
+        # escalates to SIGKILL. An explicit wait also handles callers retaining
+        # another watcher reference.
         $watcher->eliminate();
-        undef $watcher;
+        $watcher->wait();
 
         $self->cleanup() if $self->should_cleanup;
     }
@@ -744,6 +744,11 @@ True if this db was created with C<< fast_destroy => 1 >>. When set B<and> the d
 is disposable (C<< cleanup => 1 >>), C<DESTROY> uses C<destroy_quietly()> instead
 of the normal graceful teardown. With C<< cleanup => 0 >> the flag is ignored and
 the graceful path is used, so a reusable data dir is never hard-killed.
+
+The same policy is passed to the independent watcher. If the owning process
+exits without running destructors, the watcher uses immediate teardown only for
+a disposable C<fast_destroy> database; reusable databases retain graceful
+owner-death shutdown and their data directories.
 
 The attribute is inherited by clones via C<clone_data()>, so a clone of a
 fast_destroy database is itself fast_destroy.
