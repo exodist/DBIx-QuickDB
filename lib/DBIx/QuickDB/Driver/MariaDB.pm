@@ -6,6 +6,8 @@ our $VERSION = '0.000057';
 
 use IPC::Cmd qw/can_run/;
 use Capture::Tiny qw/capture/;
+use File::Basename qw/basename dirname/;
+use File::Spec;
 
 use parent 'DBIx::QuickDB::Driver::MySQL';
 use DBIx::QuickDB::Util::HashBase;
@@ -26,6 +28,48 @@ sub verify_provider {
 sub server_bin_list  { qw/mariadbd mysqld/ }
 sub client_bin_list  { qw/mariadb mysql/ }
 sub install_bin_list { qw/mariadb-install-db mysql_install_db/ }
+
+# MariaDB's relocatable/source-style installs put the server in bin/ but the
+# installation helper in scripts/.  Searching PATH alone can therefore pair a
+# selected developer/vendor server with an unrelated system helper.  Prefer a
+# helper next to, or under the same installation root as, the selected server.
+# Packaged installations commonly put both commands in /usr/bin, while
+# source-style installs use <root>/bin + <root>/scripts.
+sub provider_info {
+    my $this = shift;
+
+    my $info = $this->SUPER::provider_info(@_);
+    my $server = $info->{server_bin} or return $info;
+
+    my $bin_dir = dirname($server);
+    my $root    = dirname($bin_dir);
+    my @names   = $this->install_bin_list;
+
+    for my $dir ($bin_dir, File::Spec->catdir($root, 'scripts')) {
+        for my $name (@names) {
+            my $candidate = File::Spec->catfile($dir, $name);
+            if (-x $candidate) {
+                $info->{install_bin} = $candidate;
+                return $info;
+            }
+        }
+    }
+
+    # Retain provider_info's PATH fallback only when it resolves under the
+    # same conventional installation root.  A helper from some other MariaDB
+    # installation can silently initialize the datadir with the wrong server
+    # and shipped SQL assets.
+    if (my $helper = $info->{install_bin}) {
+        my $helper_dir  = dirname($helper);
+        my $helper_root = basename($helper_dir) =~ /^(?:bin|sbin|scripts)$/
+            ? dirname($helper_dir)
+            : undef;
+        delete $info->{install_bin}
+            unless defined($helper_root) && $helper_root eq $root;
+    }
+
+    return $info;
+}
 
 sub dbd_driver_order { my $class = shift; $class->SUPER::dbd_driver_order($ENV{QDB_MARIADB_DBD}, $ENV{QDB_MYSQLD_DBD}) }
 
@@ -110,6 +154,8 @@ sub viable {
     else {
         if ($spec->{bootstrap}) {
             push @bad => "'mysqld' and 'mariadbd' commands are missing, needed for bootstrap" unless $check{server} && -x $check{server};
+            push @bad => "'mariadb-install-db' and 'mysql_install_db' commands are missing from the selected MariaDB installation, needed for complete bootstrap"
+                unless $this->install_bin && -x $this->install_bin;
         }
         elsif ($spec->{autostart}) {
             push @bad => "'mysqld' and 'mariadbd' commands are missing, needed for autostart" unless $check{server} && -x $check{server};
@@ -134,6 +180,10 @@ sub bootstrap {
     my $self = shift;
 
     my $init_file = $self->SUPER::bootstrap(@_);
+    my $data_dir  = $self->{+DATA_DIR};
+    my $cfg_file  = $self->{+CFG_FILE};
+    my $install   = $self->install_bin
+        or die "Could not find mariadb-install-db or mysql_install_db from the selected MariaDB installation";
 
     # Bootstrap is much faster without InnoDB, we will turn InnoDB back on later, and things will use it.
     $self->write_config(
@@ -146,6 +196,30 @@ sub bootstrap {
             add => {'default-storage-engine' => 'MyISAM'}
         }
     );
+
+    # A bare `mariadbd --bootstrap` with only QuickDB's CREATE DATABASE input
+    # does not create MariaDB's mysql/performance-schema definitions.  Older
+    # servers tolerated that for many features, but MariaDB 13.1 requires
+    # mysql.event even for trigger DDL and information_schema.triggers.  Use
+    # MariaDB's own installer so every version gets the complete, matching set
+    # of system tables and companion data supplied by that installation.
+    #
+    # PERL5LIB can make the vendor script load modules from the application
+    # under test.  Keep the helper isolated just as the MySQLCom path does.
+    local $ENV{PERL5LIB} = "";
+    my @root = $self->_run_as_root ? ('--user=root') : ();
+    $self->run_command(
+        [
+            $install,
+            "--defaults-file=$cfg_file",
+            "--datadir=$data_dir",
+            '--skip-test-db',
+            @root,
+        ]
+    );
+
+    # The vendor installer creates the system schemas.  Run the existing fast
+    # bootstrap once more for QuickDB's application database.
     $self->run_command([$self->start_command, '--bootstrap'], {stdin => $init_file});
 
     # Turn InnoDB back on
