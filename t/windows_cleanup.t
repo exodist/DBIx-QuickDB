@@ -51,7 +51,9 @@ subtest multiple_retained_handles => sub {
 subtest pool_never_rebuilds_in_stale_tree => sub {
     require DBIx::QuickDB::Pool;
 
-    my $cache = tempdir(CLEANUP => 1);
+    my $base  = tempdir(CLEANUP => 1);
+    my $cache = "$base/cache with space";
+    make_path($cache);
     my $dir   = "$cache/database-checksum";
     make_path($dir);
     open(my $fh, '>', "$dir/old-schema") or die "Could not create stale marker: $!";
@@ -80,9 +82,21 @@ subtest pool_never_rebuilds_in_stale_tree => sub {
     ok(-d $dir, 'fresh canonical build directory was created');
     ok(!-e "$dir/old-schema", 'stale content was not left in the build directory');
 
-    my @quarantine = glob("$dir.STALE-*");
+    my $quarantines = sub {
+        opendir(my $dh, $cache) or die "Could not open cache directory: $!";
+        my @paths = map { "$cache/$_" }
+            grep { /^database-checksum\.STALE-/ && -d "$cache/$_" }
+            readdir($dh);
+        closedir($dh);
+        return @paths;
+    };
+
+    my @quarantine = $quarantines->();
     is(scalar(@quarantine), 1, 'failed deletion quarantined exactly one stale tree');
     ok(-e "$quarantine[0]/old-schema", 'quarantine contains the stale content');
+
+    $pool->clear_old_cache(0);
+    is([$quarantines->()], [], 'a later cache sweep reclaims the quarantine from a path with spaces');
 };
 
 done_testing;

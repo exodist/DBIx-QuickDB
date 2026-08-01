@@ -5,6 +5,7 @@ use warnings;
 our $VERSION = '0.000057';
 
 use Carp qw/croak/;
+use Errno qw/EEXIST/;
 use Fcntl qw/:flock/;
 use File::Path qw/make_path/;
 use Digest::SHA qw/sha1_hex/;
@@ -61,8 +62,8 @@ sub init {
 
 # Remove a disposable database tree, or move it out of the canonical cache path
 # when Windows still refuses the removal after retries. Returning true means the
-# canonical path is clear and safe to rebuild; the quarantine may remain until a
-# later cache/root cleanup, but it can never be mistaken for a valid cache entry.
+# canonical path is clear and safe to rebuild; clear_old_cache() reclaims the
+# quarantine on a later pass, and it can never be mistaken for a valid entry.
 sub _remove_or_quarantine {
     my ($self, $dir) = @_;
 
@@ -71,7 +72,7 @@ sub _remove_or_quarantine {
 
     my $error;
     for (1 .. 10) {
-        my $stamp = join '-' => $$, time(), int(rand(1_000_000));
+        my $stamp = join '-' => $$, int(time()), int(rand(1_000_000));
         my $stale = "$dir.STALE-$stamp";
         next if -e $stale;
 
@@ -82,7 +83,8 @@ sub _remove_or_quarantine {
         $error = $!;
     }
 
-    $! = $error if defined $error;
+    $error = EEXIST unless defined $error;
+    $! = $error;
     return 0;
 }
 
@@ -94,9 +96,21 @@ sub clear_old_cache {
 
     opendir(my $dh, $dir) or die "Could not open cache dir '$dir': $!";
     for my $name (readdir($dh)) {
+        my $full = "$dir/$name";
+
+        # Quarantines sit outside the canonical cache path (see
+        # _remove_or_quarantine). Retry their removal on every pass: the
+        # transient Windows file lock that blocked deletion may have cleared.
+        if ($name =~ m/\.STALE-/) {
+            remove_tree_robust($full) if -d $full;
+            next;
+        }
+
+        # A live cache entry is a bare directory name. Its marker files
+        # ("$name.lock", "$name.READY") do contain dots and are handled
+        # through their entry, never scanned directly.
         next if $name =~ m/\./;
 
-        my $full = "$dir/$name";
         next unless -d $full;
 
         my $file = "$full/cloned";
@@ -384,8 +398,11 @@ sub build_db {
     if (-d $dir) {
         disconnect_dbi_handles($dir);
 
-        $self->_remove_or_quarantine($dir)
-            or $self->throw("Could not remove or quarantine stale database directory '$dir': $!");
+        unless ($self->_remove_or_quarantine($dir)) {
+            my $error = "$!";
+            $error = 'unknown operating-system error' unless length $error;
+            $self->throw("Could not remove or quarantine stale database directory '$dir': $error");
+        }
     }
 
     make_path($dir);

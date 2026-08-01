@@ -5,19 +5,24 @@ use FindBin qw/$Bin/;
 use lib "$Bin/../lib";
 
 # These pool tests build, clone, start, and stop many servers in sequence. On a
-# slow or loaded host (e.g. a CPAN smoke box) the library's default start
-# timeout is too tight and the test spuriously fails. Ask for a generous one
-# here -- this only affects the test, not normal consumers of the library.
-# Respect any value already set.
+# slow or loaded host (e.g. a CPAN smoke box) the library's default start and
+# stop timeouts can be too tight for this unusual churn. Ask for generous test
+# values here -- this does not change normal consumers, and an explicit caller
+# value still wins.
 #
 # This used to also pin QDB_STOP_GRACE to a small value, on the theory that
 # wedged shutdowns "never finish no matter how long we wait" (the historical
 # PostgreSQL shutdown wedge on the FreeBSD smokers). That wedge turned out to
 # be stop() signals lost across the watcher's exec -- fixed in the watcher by
-# blocking them -- so real shutdowns do finish, and the library default grace
-# now accommodates a normal slow shutdown. No override needed.
+# blocking them. The 60s value below is deliberately more generous than the
+# library's 30s default because a loaded parallel Pool run has exceeded 30s;
+# it is not the old small-grace workaround. This deliberately gives a genuinely
+# stuck server a 122s watcher wait budget and a 182s final leash. This release
+# accepts that test-only cost to avoid prematurely killing a slow InnoDB
+# shutdown; root-causing the rare 30s+ shutdown remains separate work.
 BEGIN {
     $ENV{QDB_START_TIMEOUT} = 120 unless defined $ENV{QDB_START_TIMEOUT};
+    $ENV{QDB_STOP_GRACE}    = 60  unless defined $ENV{QDB_STOP_GRACE};
 }
 
 use Test2::V0 -target => 'DBIx::QuickDB::Pool';
@@ -173,11 +178,10 @@ sub db_or_skip {
     return wantarray ? @out : $out[0] if $ok;
     my $err = $@;
 
-    # PostgreSQL 9.3 can expose an IPC allocation failure only after its
-    # socket briefly appeared, which puts this error in the middle of the
+    # A new server can expose an IPC allocation failure in the middle of the
     # Pool body. A skip-all plan is invalid after prior assertions; emit one
-    # normal skip and let t/Pool/postgresql.t catch the dedicated sentinel.
-    skip_remaining_on_resource_error($err) if $driver eq 'PostgreSQL';
+    # normal skip and let the per-driver wrapper catch the dedicated sentinel.
+    skip_remaining_on_resource_error($err);
 
     skipall_on_resource_error($err);
     die $err;
@@ -564,7 +568,7 @@ subtest instance_dir => sub {
     my $ok = eval { $db = $one->fetch_db('xyz'); 1 };
     unless ($ok) {
         my $err = $@;
-        skip_remaining_on_resource_error($err) if $driver eq 'PostgreSQL';
+        skip_remaining_on_resource_error($err);
         skipall_on_resource_error($err);
         die $err;
     }

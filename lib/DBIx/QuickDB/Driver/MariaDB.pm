@@ -38,7 +38,7 @@ sub install_bin_list { qw/mariadb-install-db mysql_install_db/ }
 sub provider_info {
     my $this = shift;
 
-    my $info = $this->SUPER::provider_info(@_);
+    my $info = { %{$this->SUPER::provider_info(@_)} };
     my $server = $info->{server_bin} or return $info;
 
     my $bin_dir = dirname($server);
@@ -154,8 +154,6 @@ sub viable {
     else {
         if ($spec->{bootstrap}) {
             push @bad => "'mysqld' and 'mariadbd' commands are missing, needed for bootstrap" unless $check{server} && -x $check{server};
-            push @bad => "'mariadb-install-db' and 'mysql_install_db' commands are missing from the selected MariaDB installation, needed for complete bootstrap"
-                unless $this->install_bin && -x $this->install_bin;
         }
         elsif ($spec->{autostart}) {
             push @bad => "'mysqld' and 'mariadbd' commands are missing, needed for autostart" unless $check{server} && -x $check{server};
@@ -182,8 +180,7 @@ sub bootstrap {
     my $init_file = $self->SUPER::bootstrap(@_);
     my $data_dir  = $self->{+DATA_DIR};
     my $cfg_file  = $self->{+CFG_FILE};
-    my $install   = $self->install_bin
-        or die "Could not find mariadb-install-db or mysql_install_db from the selected MariaDB installation";
+    my $install   = $self->install_bin;
 
     # Bootstrap is much faster without InnoDB, we will turn InnoDB back on later, and things will use it.
     $self->write_config(
@@ -204,22 +201,26 @@ sub bootstrap {
     # MariaDB's own installer so every version gets the complete, matching set
     # of system tables and companion data supplied by that installation.
     #
-    # PERL5LIB can make the vendor script load modules from the application
-    # under test.  Keep the helper isolated just as the MySQLCom path does.
-    local $ENV{PERL5LIB} = "";
-    my @root = $self->_run_as_root ? ('--user=root') : ();
-    $self->run_command(
-        [
-            $install,
-            "--defaults-file=$cfg_file",
-            "--datadir=$data_dir",
-            '--skip-test-db',
-            @root,
-        ]
-    );
+    if ($install && -x $install) {
+        # PERL5LIB can make the vendor script load modules from the application
+        # under test. Keep the helper isolated just as the MySQLCom path does.
+        local $ENV{PERL5LIB} = "";
+        my @root = $self->_run_as_root ? ('--user=root') : ();
+        $self->run_command(
+            [
+                $install,
+                "--defaults-file=$cfg_file",
+                "--datadir=$data_dir",
+                @root,
+            ]
+        );
+    }
+    else {
+        warn "No mariadb-install-db/mysql_install_db found for the selected MariaDB installation; bootstrapping without vendor system tables (trigger DDL and information_schema.triggers may fail on MariaDB 13.1+)\n";
+    }
 
-    # The vendor installer creates the system schemas.  Run the existing fast
-    # bootstrap once more for QuickDB's application database.
+    # Whether the vendor installer ran or not, use the existing fast bootstrap
+    # for QuickDB's application database (and portable test-schema cleanup).
     $self->run_command([$self->start_command, '--bootstrap'], {stdin => $init_file});
 
     # Turn InnoDB back on

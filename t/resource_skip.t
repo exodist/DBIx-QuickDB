@@ -32,6 +32,16 @@ FATAL:  could not create semaphores: Permission denied
 DETAIL:  Failed system call was semget(5432015, 17, 03600).
 ERR
 
+my $mariadb_sem_enospc = <<'ERR';
+2026-08-01 12:00:00 0 [ERROR] InnoDB: semget(IPC_PRIVATE, 1, 0600) failed: errno: 28 No space left on device
+2026-08-01 12:00:00 0 [ERROR] Plugin 'InnoDB' registration as a STORAGE ENGINE failed.
+ERR
+
+my $mariadb_sem_eacces = <<'ERR';
+2026-08-01 12:00:00 0 [ERROR] InnoDB: semget(IPC_PRIVATE, 1, 0600) failed: errno: 13 Permission denied
+2026-08-01 12:00:00 0 [ERROR] Plugin 'InnoDB' registration as a STORAGE ENGINE failed.
+ERR
+
 subtest semaphore_error_skips => sub {
     my $events = intercept { skipall_on_resource_error($sem_err) };
     my ($plan) = grep { $_->isa('Test2::Event::Plan') } @$events;
@@ -61,6 +71,22 @@ subtest actionable_semget_error_does_not_skip => sub {
     ok(!$got, 'does not classify a semget permission failure as resource exhaustion');
     ok(!(grep { $_->isa('Test2::Event::Plan') } @$events),
         'did not emit a skip plan for the actionable failure');
+};
+
+subtest mariadb_semget_enospc_skips => sub {
+    my $events = intercept { skipall_on_resource_error($mariadb_sem_enospc) };
+    my ($plan) = grep { $_->isa('Test2::Event::Plan') } @$events;
+    ok($plan, 'MariaDB-shaped semget ENOSPC emitted a plan');
+    is($plan->facet_data->{plan}{skip}, 1, 'MariaDB-shaped semget ENOSPC is a skip_all');
+    like($plan->facet_data->{plan}{details}, qr/semaphore/i, 'reason names semaphores');
+};
+
+subtest mariadb_semget_eacces_does_not_skip => sub {
+    my $got = 1;
+    my $events = intercept { $got = skipall_on_resource_error($mariadb_sem_eacces) };
+    ok(!$got, 'does not classify a MariaDB semget permission failure as resource exhaustion');
+    ok(!(grep { $_->isa('Test2::Event::Plan') } @$events),
+        'did not emit a skip plan for the MariaDB permission failure');
 };
 
 subtest get_db_rethrows_real_errors => sub {

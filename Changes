@@ -1,17 +1,22 @@
 {{$NEXT}}
 
-    - MariaDB bootstrap now uses the installation-matched vendor helper to
-      create the complete system catalog; MariaDB 13.1 trigger DDL and
-      information_schema.triggers no longer fail for lack of mysql.event.
+    - MariaDB bootstrap now uses the installation-matched vendor helper, when
+      available, to create the complete system catalog; MariaDB 13.1 trigger
+      DDL and information_schema.triggers no longer fail for lack of
+      mysql.event. Server-only installations retain the legacy bare bootstrap
+      fallback, and older releases no longer receive a helper option that was
+      introduced in MariaDB 10.1.
     - Disposable fast_destroy databases now retain their fast teardown policy
       when the watcher detects owner death, while cleanup => 0 databases keep
-      graceful shutdown and preserve their reusable data directories.
+      graceful shutdown and preserve their reusable data directories, including
+      when eliminate() terminates the watcher explicitly.
     - Graceful DESTROY now waits explicitly for the watcher before deleting the
       data directory, preventing END-phase cleanup from stranding MySQL during
       shutdown and producing SIGKILL escalation warnings.
-    - The default graceful-stop allowance is now 30 seconds, avoiding false
+    - The default graceful-stop allowance is now 30 seconds, reducing false
       SIGKILL escalation on loaded parallel test hosts; escalation remains
-      tunable through QDB_STOP_GRACE.
+      tunable through QDB_STOP_GRACE. The unusually high-churn Pool tests
+      request 60 seconds without changing the consumer default.
     - PostgreSQL startup now requires a successful connection instead of only
       a Unix socket, closing PostgreSQL 9.3's false-ready window before SysV
       IPC allocation. Early launch logs are retained so proven ENOSPC failures

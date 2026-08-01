@@ -13,6 +13,8 @@ run_per_install(MariaDB => sub {
     require File::Basename;
 
     Test2::Tools::QuickDB::skipall_unless_can_db(driver => 'MariaDB');
+    skip_all 'selected MariaDB installation has no matching install helper for complete system tables'
+        unless DBIx::QuickDB::Driver::MariaDB->install_bin;
 
     my ($db, $dbh, $version, $trigger_count, $touched, $run_error);
 
@@ -56,13 +58,15 @@ run_per_install(MariaDB => sub {
             1;
         };
         $run_error = $@ unless $ok;
-
-        eval { $dbh->disconnect } if $dbh;
-        if ($db) {
-            my $clean = eval { $db->destroy_quietly; 1 };
-            $run_error .= $@ unless $clean;
-        }
     });
+
+    # The watcher inherits fd 2. Keep teardown outside the capture so a slow
+    # shutdown warning cannot make the bootstrap/trigger assertion flaky.
+    eval { $dbh->disconnect } if $dbh;
+    if ($db) {
+        my $clean = eval { $db->destroy_quietly; 1 };
+        $run_error .= $@ unless $clean;
+    }
 
     Test2::Tools::QuickDB::skipall_on_resource_error($run_error)
         if $run_error;
@@ -85,7 +89,7 @@ run_per_install(MariaDB => sub {
             'information_schema.triggers contains the created trigger');
     }
 
-    is($stderr, '', 'bootstrap, trigger DDL, and introspection emitted no stderr');
+    is($stderr, '', 'bootstrap, trigger DDL, and introspection emitted no unexpected stderr');
 });
 
 done_testing;

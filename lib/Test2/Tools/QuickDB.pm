@@ -15,10 +15,11 @@ our @EXPORT = qw/get_db_or_skipall get_db skipall_unless_can_db skipall_on_resou
 # Match the errors a host throws when it cannot give a database server the
 # System V IPC resources it needs to start -- semaphore or shared-memory table
 # exhaustion. These come through as the failed initdb/start command's captured
-# output. Require PostgreSQL's ENOSPC text (or its ENOSPC-only SEMMNI/SEMMNS
-# hint), not merely the name of the failed syscall: semget()/shmget() can also
-# fail for actionable reasons such as EACCES. Returns a human reason if the
-# error is specifically resource exhaustion, else undef.
+# output. Accept PostgreSQL's ENOSPC text (or its ENOSPC-only SEMMNI/SEMMNS
+# hint), plus driver-neutral semget()/shmget() failures that explicitly report
+# ENOSPC. The failed syscall alone is insufficient: it can also fail for
+# actionable reasons such as EACCES. Returns a human reason if the error is
+# specifically resource exhaustion, else undef.
 sub resource_exhaustion_reason {
     my ($err) = @_;
     return undef unless defined $err;
@@ -26,10 +27,14 @@ sub resource_exhaustion_reason {
     return "host is out of System V semaphores (cannot start a database server)"
         if $err =~ /could not create semaphores[^\n]*No space left on device/i
         || ($err =~ /could not create semaphores/i
-            && $err =~ /\bSEMM(?:NI|NS)\b.*\b(?:would be exceeded|need to raise)\b/is);
+            && $err =~ /\bSEMM(?:NI|NS)\b.*\b(?:would be exceeded|need to raise)\b/is)
+        || ($err =~ /\bsemget\(/
+            && $err =~ /No space left on device|\berrno[:= ]*28\b/i);
 
     return "host is out of System V shared memory (cannot start a database server)"
-        if $err =~ /could not create shared memory[^\n]*No space left on device/i;
+        if $err =~ /could not create shared memory[^\n]*No space left on device/i
+        || ($err =~ /\bshmget\(/
+            && $err =~ /No space left on device|\berrno[:= ]*28\b/i);
 
     return undef;
 }

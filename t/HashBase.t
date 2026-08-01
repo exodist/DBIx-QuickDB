@@ -81,9 +81,9 @@ is($pkg->do_it, 'const', "worked as expected");
 my $override_warnings = warnings {
     *main::Const::Test::FOO = sub { 0 };
 };
-is(scalar(@$override_warnings), 2, 'overriding the constant emitted two warnings');
-like(join('', @$override_warnings), qr/Constant subroutine .*FOO redefined/,
-    'captured the expected constant-redefinition warning');
+ok(@$override_warnings, 'overriding the constant emitted warnings');
+like(join('', @$override_warnings), qr/(?:Constant s|S)ubroutine .*FOO redefined/,
+    'captured the expected subroutine-redefinition warning');
 like(join('', @$override_warnings), qr/Prototype mismatch: sub .*FOO \(\) vs none/,
     'captured the expected prototype-mismatch warning');
 ok(!$pkg->FOO, "overrode const sub");

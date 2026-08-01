@@ -23,6 +23,7 @@ is(
     [sort keys %load],
     'randomized search order contains every requested driver exactly once',
 );
+note('Search order: ' . join(', ' => @drivers));
 
 subtest use_it => sub {
     my $db = get_db db => {drivers => \@drivers, load_sql => \%load};

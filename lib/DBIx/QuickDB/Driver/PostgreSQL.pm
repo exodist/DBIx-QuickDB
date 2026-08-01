@@ -6,7 +6,7 @@ our $VERSION = '0.000057';
 
 use IPC::Cmd qw/can_run/;
 use DBIx::QuickDB::Util qw/strip_hash_defaults env_timeout/;
-use Time::HiRes qw/sleep/;
+use Time::HiRes qw/sleep time/;
 use Scalar::Util qw/reftype/;
 
 use parent 'DBIx::QuickDB::Driver';
