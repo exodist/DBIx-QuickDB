@@ -1,17 +1,21 @@
 use Test2::Tools::Basic;
+use Test2::Tools::Compare qw/is like/;
 use Test2::Util::Table qw/table/;
 use strict;
 use warnings;
 
 use IPC::Cmd qw/can_run/;
+use Capture::Tiny qw/capture_stderr/;
 
 # Nothing in the tables in this file should result in a table wider than 80
 # characters, so this is an optimization.
 BEGIN { $ENV{TABLE_TERM_SIZE} = 80 }
 
-diag "\nDIAGNOSTICS INFO IN CASE OF FAILURE:\n";
-diag(join "\n", table(rows => [[ 'perl', $] ]]));
-print STDERR "\n";
+my $report_text = "\nDIAGNOSTICS INFO IN CASE OF FAILURE:\n";
+my $perl_version = $];
+$report_text .= join("\n", table(rows => [[ 'perl', $perl_version ]])) . "\n\n";
+
+my $probe_stderr = capture_stderr {
 
 {
     my %cmds = (
@@ -36,13 +40,6 @@ print STDERR "\n";
         },
     );
 
-    open(my $STDERR, '>&', *STDERR) or die "Could not clone STDERR: $!";
-    close(STDERR);
-    open(STDERR, '>&=', $STDERR) or do {
-        print $STDERR "Could not re-open STDERR: $!\n";
-        exit(1);
-    };
-
     for my $prog (sort keys %cmds) {
         my $set = $cmds{$prog};
 
@@ -66,8 +63,7 @@ print STDERR "\n";
             rows   => \@rows,
         );
 
-        diag(join "\n", "$prog binaries:", @table);
-        print STDERR "\n";
+        $report_text .= join("\n", "$prog binaries:", @table) . "\n\n";
     }
 
 }
@@ -108,8 +104,32 @@ print STDERR "\n";
         rows   => \@rows,
     );
 
-    diag(join "\n", @table);
+    $report_text .= join("\n", @table) . "\n";
 }
+};
+
+if (length $probe_stderr) {
+    like($probe_stderr, qr/Deprecated program name\./,
+        'captured provider deprecation diagnostics from version probes');
+    like($probe_stderr, qr/use .*mariadb(?:d)?['"]? instead/,
+        'deprecation diagnostics recommend the MariaDB command names');
+
+    my $unexpected = $probe_stderr;
+    $unexpected =~ s/^.*Deprecated program name\..*use .* instead\n//gm;
+    is($unexpected, '', 'version probes emitted no other stderr');
+}
+else {
+    pass('version probes emitted no stderr');
+}
+
+my $report = capture_stderr { print STDERR $report_text };
+
+like($report, qr/DIAGNOSTICS INFO IN CASE OF FAILURE/, 'captured report heading');
+like($report, qr/MariaDB binaries:.*mariadbd/s, 'captured MariaDB diagnostics');
+like($report, qr/MySQL binaries:.*mysqld/s, 'captured MySQL diagnostics');
+like($report, qr/PostgreSQL binaries:.*postgres/s, 'captured PostgreSQL diagnostics');
+like($report, qr/SQLite binaries:.*sqlite3/s, 'captured SQLite diagnostics');
+like($report, qr/MODULE.*Capture::Tiny/s, 'captured module diagnostics');
 
 pass('pass');
 done_testing;
