@@ -12,7 +12,7 @@ use Scalar::Util qw/refaddr/;
 use Time::HiRes qw/time/;
 
 use DBIx::QuickDB;
-use DBIx::QuickDB::Util qw/remove_tree_robust/;
+use DBIx::QuickDB::Util qw/remove_tree_robust disconnect_dbi_handles/;
 
 use DBIx::QuickDB::Util::HashBase qw{
     +cache_dir
@@ -59,6 +59,33 @@ sub init {
     $self->{+DATABASES} //= {};
 }
 
+# Remove a disposable database tree, or move it out of the canonical cache path
+# when Windows still refuses the removal after retries. Returning true means the
+# canonical path is clear and safe to rebuild; the quarantine may remain until a
+# later cache/root cleanup, but it can never be mistaken for a valid cache entry.
+sub _remove_or_quarantine {
+    my ($self, $dir) = @_;
+
+    return 1 unless -d $dir;
+    return 1 if remove_tree_robust($dir);
+
+    my $error;
+    for (1 .. 10) {
+        my $stamp = join '-' => $$, time(), int(rand(1_000_000));
+        my $stale = "$dir.STALE-$stamp";
+        next if -e $stale;
+
+        if (rename($dir, $stale)) {
+            $self->diag("$$ Quarantined stale database directory '$dir' as '$stale'");
+            return 1;
+        }
+        $error = $!;
+    }
+
+    $! = $error if defined $error;
+    return 0;
+}
+
 sub clear_old_cache {
     my $self = shift;
     my ($age) = @_;
@@ -82,7 +109,17 @@ sub clear_old_cache {
         next unless $age <= (time - $stamp);
 
         eval {
-            remove_tree_robust($full);
+            # An expired SQLite source may still have DBI handles retained by
+            # application/test code. On Windows those handles prevent unlinking
+            # the database file. Close every matching handle before removal.
+            disconnect_dbi_handles($full);
+
+            # If removal remains blocked, moving the tree out of its canonical
+            # path keeps a later build from seeing partially-removed SQLite
+            # schema/data. Either way, invalidate the external markers: expiry
+            # was explicitly requested, and build_db() will refuse to build on
+            # any stubborn tree that could not be quarantined.
+            $self->_remove_or_quarantine($full);
             unlink("$full.lock") if -e "$full.lock";
             unlink("$full.READY") if -e "$full.READY";
             1;
@@ -339,11 +376,18 @@ sub build_db {
     my $self = shift;
     my ($dir, $spec, %params) = @_;
 
-    # Create the dir, deleting it if it exists. On Windows a lingering handle to
-    # a prior instance's data file can otherwise leave the dir non-empty, so the
-    # stale db survives into the rebuilt instance (a later CREATE TABLE then dies
-    # with "table already exists"); remove_tree_robust retries past that.
-    remove_tree_robust($dir) if -d $dir;
+    # Create the dir, deleting it if it exists. Close retained DBI handles first
+    # (essential for SQLite on Windows). If removal still fails, quarantine the
+    # entire stale tree before rebuilding. We must never continue in the old
+    # directory: doing so feeds stale schema/data to the builder and turns the
+    # cleanup problem into misleading errors such as "table already exists".
+    if (-d $dir) {
+        disconnect_dbi_handles($dir);
+
+        $self->_remove_or_quarantine($dir)
+            or $self->throw("Could not remove or quarantine stale database directory '$dir': $!");
+    }
+
     make_path($dir);
     $spec->{dir} = $dir;
 

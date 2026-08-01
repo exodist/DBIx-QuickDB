@@ -10,7 +10,7 @@ use POSIX ":sys_wait_h";
 use Scalar::Util qw/blessed/;
 use Time::HiRes qw/sleep time/;
 
-use DBIx::QuickDB::Util qw/clone_dir env_timeout remove_tree_robust/;
+use DBIx::QuickDB::Util qw/clone_dir env_timeout remove_tree_robust disconnect_dbi_handles/;
 
 use DBIx::QuickDB::Watcher;
 
@@ -417,19 +417,7 @@ sub _disconnect_handles {
 
     return if $self->{+NO_DISCONNECT_HANDLES};
 
-    return unless $INC{'DBI.pm'} && ${^GLOBAL_PHASE} ne 'DESTRUCT';
-
-    DBI->visit_handles(
-        sub {
-            my ($driver_handle) = @_;
-
-            $driver_handle->disconnect
-               if $driver_handle->{Type} && $driver_handle->{Type} eq 'db'
-               && $driver_handle->{Name} && index($driver_handle->{Name}, $self->{+DIR}) >= 0;
-
-            return 1;
-        }
-    );
+    disconnect_dbi_handles($self->{+DIR});
 
     return;
 }
