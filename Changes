@@ -1,5 +1,27 @@
 {{$NEXT}}
 
+    - MariaDB bootstrap now uses the installation-matched vendor helper to
+      create the complete system catalog; MariaDB 13.1 trigger DDL and
+      information_schema.triggers no longer fail for lack of mysql.event.
+    - Disposable fast_destroy databases now retain their fast teardown policy
+      when the watcher detects owner death, while cleanup => 0 databases keep
+      graceful shutdown and preserve their reusable data directories.
+    - Graceful DESTROY now waits explicitly for the watcher before deleting the
+      data directory, preventing END-phase cleanup from stranding MySQL during
+      shutdown and producing SIGKILL escalation warnings.
+    - The default graceful-stop allowance is now 30 seconds, avoiding false
+      SIGKILL escalation on loaded parallel test hosts; escalation remains
+      tunable through QDB_STOP_GRACE.
+    - PostgreSQL startup now requires a successful connection instead of only
+      a Unix socket, closing PostgreSQL 9.3's false-ready window before SysV
+      IPC allocation. Early launch logs are retained so proven ENOSPC failures
+      can skip cleanly while other startup failures remain actionable.
+    - Windows SQLite cleanup now recognizes equivalent DBI/File::Temp paths
+      across slash direction and case, disconnects every retained matching
+      handle before deleting pool caches, and quarantines a stubborn stale tree
+      rather than rebuilding on top of it and failing with "table already
+      exists".
+
 0.000056  2026-07-21 11:35:25-07:00 America/Los_Angeles
 
     - Added a no_disconnect_handles driver attribute (inheritable by clones) that skips the teardown-time DBI handle disconnect, for callers that hold their own live handles to the db being stopped (e.g. MySQL, which shuts down fine with clients connected).
