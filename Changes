@@ -1,5 +1,15 @@
 {{$NEXT}}
 
+    - Windows SQLite bootstrap now disconnects its private DBI handle
+      explicitly, and driver cleanup quarantines a database tree when normal
+      deletion retries cannot clear it, preventing disposable directories from
+      remaining at their canonical paths. Quarantines are retried by later
+      cleanups and at process shutdown.
+    - Pool clone timestamps now serialize with a locale-independent decimal
+      point; legacy decimal-comma timestamps are accepted, while empty or
+      damaged timestamps are reclaimed without warnings rather than pinning a
+      broken cache entry indefinitely.
+
 0.000058  2026-08-01 19:18:06-07:00 America/Los_Angeles
 
     - MariaDB bootstrap now requires an executable installer from the selected

@@ -4,6 +4,7 @@ use warnings;
 
 our $VERSION = '0.000059';
 
+use Errno qw/EEXIST/;
 use File::Path qw/remove_tree/;
 use IPC::Cmd qw/can_run/;
 use Carp qw/confess/;
@@ -11,7 +12,26 @@ use Time::HiRes qw/sleep/;
 
 use Importer Importer => 'import';
 
-our @EXPORT_OK = qw/clone_dir strip_hash_defaults env_timeout remove_tree_robust disconnect_dbi_handles/;
+our @EXPORT_OK = qw/clone_dir strip_hash_defaults env_timeout remove_tree_robust remove_tree_or_quarantine disconnect_dbi_handles/;
+
+my @DEFERRED_REMOVE;
+
+# A quarantine can outlive the immediate cleanup attempt while Windows releases
+# a delete-pending file. Retry earlier quarantines during later cleanups and once
+# more after normal END blocks have released application/test resources. This is
+# best-effort and must not alter the exit status or turn successful teardown into
+# a global-destruction exception.
+sub _retry_deferred_remove {
+    @DEFERRED_REMOVE = grep {
+        -d $_ && !remove_tree_robust($_)
+    } @DEFERRED_REMOVE;
+    return;
+}
+
+END {
+    local $?;
+    _retry_deferred_remove();
+}
 
 # Return true when a DBI handle Name contains a database directory. DBI drivers
 # preserve the spelling used in their DSN, while File::Temp/File::Spec can hand
@@ -110,6 +130,43 @@ sub remove_tree_robust {
     }
 
     return 0;
+}
+
+# Remove a disposable tree. If deletion still fails after the platform-aware
+# retries above, move it away from its canonical name so callers never rebuild
+# or continue using a partially deleted database. The quarantine remains on the
+# same volume and is retried by later cleanups and the END block above; Pool
+# sweeps may reclaim it sooner. Returns an empty string for direct removal, the
+# quarantine path after a successful rename, and undef only when neither
+# operation cleared the original path.
+sub remove_tree_or_quarantine {
+    my ($dir, $opts) = @_;
+
+    _retry_deferred_remove() if @DEFERRED_REMOVE;
+
+    return '' unless -d $dir;
+    return '' if remove_tree_robust($dir, $opts);
+
+    my $error;
+    for my $attempt (1 .. 10) {
+        return '' unless -d $dir; # A concurrent watcher won the cleanup race.
+
+        my $stale = join '-' => "$dir.STALE", $$, CORE::time(), $attempt;
+        next if -e $stale;
+
+        if (rename($dir, $stale)) {
+            push @DEFERRED_REMOVE => $stale;
+            return $stale;
+        }
+
+        $error = $!;
+    }
+
+    return '' unless -d $dir;
+
+    $error = EEXIST unless defined $error;
+    $! = $error;
+    return undef;
 }
 
 # Read a positive-integer timeout (in seconds) from an environment variable,

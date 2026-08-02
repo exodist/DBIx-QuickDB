@@ -32,6 +32,14 @@ use File::Temp qw/tempdir/;
 use Time::HiRes qw/time/;
 use Capture::Tiny qw/capture/;
 
+our @POOL_TEMP_DIRS;
+sub pool_tempdir {
+    my $cleanup = $^O eq 'MSWin32' ? 0 : 1;
+    my $dir = tempdir(CLEANUP => $cleanup);
+    push @POOL_TEMP_DIRS => $dir unless $cleanup;
+    return $dir;
+}
+
 # This is only here for developing the test, in most cases the test will be
 # called with a driver.
 my $caller = caller;
@@ -166,7 +174,7 @@ sub diag_connect {
 ok($driver, "Got a driver ($driver)") or die "Cannot continue without a driver";
 
 use Test2::Tools::QuickDB qw/skipall_on_resource_error/;
-use DBIx::QuickDB::Pool cache_dir => tempdir(CLEANUP => 1), verbose => 0;
+use DBIx::QuickDB::Pool cache_dir => pool_tempdir(), verbose => 0;
 
 # db() that builds/clones a new server can fail on a host out of System V IPC at
 # any point in the run, not just the very first build. Wrap the new-server
@@ -442,7 +450,7 @@ subtest init => sub {
         "Need a cache_dir to be valid"
     );
 
-    my $one = $CLASS->new(cache_dir => tempdir(CLEANUP => 1));
+    my $one = $CLASS->new(cache_dir => pool_tempdir());
     isa_ok($one, [$CLASS], "Created an instance");
     like(
         $one,
@@ -458,7 +466,7 @@ subtest init => sub {
 };
 
 subtest export => sub {
-    my $one = $CLASS->new(cache_dir => tempdir(CLEANUP => 1), library => 'Fake::Export::Lib');
+    my $one = $CLASS->new(cache_dir => pool_tempdir(), library => 'Fake::Export::Lib');
     $one->export;
     {
         package Fake::Export::Lib;
@@ -471,7 +479,7 @@ subtest export => sub {
 };
 
 subtest throw => sub {
-    my $one = $CLASS->new(cache_dir => tempdir(CLEANUP => 1));
+    my $one = $CLASS->new(cache_dir => pool_tempdir());
 
     my $line;
     my $throw = sub { $one->throw('haha') };
@@ -489,7 +497,7 @@ subtest throw => sub {
 };
 
 subtest alert => sub {
-    my $one = $CLASS->new(cache_dir => tempdir(CLEANUP => 1));
+    my $one = $CLASS->new(cache_dir => pool_tempdir());
 
     my $line;
     my $alert = sub { $one->alert('haha') };
@@ -507,7 +515,7 @@ subtest alert => sub {
 };
 
 subtest diag => sub {
-    my $one = $CLASS->new(cache_dir => tempdir(CLEANUP => 1));
+    my $one = $CLASS->new(cache_dir => pool_tempdir());
 
     like(
         [capture { $one->diag("haha") }],
@@ -538,8 +546,8 @@ subtest diag => sub {
 };
 
 subtest instance_dir => sub {
-    my $instdir = tempdir(CLEANUP => 1);
-    my $one     = $CLASS->new(cache_dir => tempdir(CLEANUP => 1), instance_dir => $instdir);
+    my $instdir = pool_tempdir();
+    my $one     = $CLASS->new(cache_dir => pool_tempdir(), instance_dir => $instdir);
 
     $one->add_driver(
         $driver => (
@@ -587,5 +595,19 @@ subtest instance_dir => sub {
 
 # If run directly
 done_testing() unless $caller;
+
+# File::Temp's global cleanup runs before file-scope Pool/DBI objects are
+# destroyed. On Windows that made it warn about nonempty SQLite cache roots.
+# Track those roots without File::Temp cleanup there, disconnect their handles
+# explicitly, and use the same robust/quarantine policy as production teardown.
+END {
+    local $?;
+    if ($^O eq 'MSWin32') {
+        for my $dir (reverse @POOL_TEMP_DIRS) {
+            DBIx::QuickDB::Util::disconnect_dbi_handles($dir);
+            DBIx::QuickDB::Util::remove_tree_or_quarantine($dir);
+        }
+    }
+}
 
 1;

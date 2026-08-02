@@ -5,7 +5,6 @@ use warnings;
 our $VERSION = '0.000059';
 
 use Carp qw/croak/;
-use Errno qw/EEXIST/;
 use Fcntl qw/:flock/;
 use File::Path qw/make_path/;
 use Digest::SHA qw/sha1_hex/;
@@ -13,7 +12,7 @@ use Scalar::Util qw/refaddr/;
 use Time::HiRes qw/time/;
 
 use DBIx::QuickDB;
-use DBIx::QuickDB::Util qw/remove_tree_robust disconnect_dbi_handles/;
+use DBIx::QuickDB::Util qw/remove_tree_robust remove_tree_or_quarantine disconnect_dbi_handles/;
 
 use DBIx::QuickDB::Util::HashBase qw{
     +cache_dir
@@ -67,25 +66,12 @@ sub init {
 sub _remove_or_quarantine {
     my ($self, $dir) = @_;
 
-    return 1 unless -d $dir;
-    return 1 if remove_tree_robust($dir);
+    my $stale = remove_tree_or_quarantine($dir);
+    return 0 unless defined $stale;
 
-    my $error;
-    for (1 .. 10) {
-        my $stamp = join '-' => $$, int(time()), int(rand(1_000_000));
-        my $stale = "$dir.STALE-$stamp";
-        next if -e $stale;
-
-        if (rename($dir, $stale)) {
-            $self->diag("$$ Quarantined stale database directory '$dir' as '$stale'");
-            return 1;
-        }
-        $error = $!;
-    }
-
-    $error = EEXIST unless defined $error;
-    $! = $error;
-    return 0;
+    $self->diag("$$ Quarantined stale database directory '$dir' as '$stale'")
+        if length $stale;
+    return 1;
 }
 
 sub clear_old_cache {
@@ -117,8 +103,19 @@ sub clear_old_cache {
         next unless -f $file;
 
         open(my $fh, '<', $file) or next;
-        chomp(my $stamp = <$fh>);
+        my $stamp = <$fh>;
         close($fh);
+        $stamp = '' unless defined $stamp;
+        chomp($stamp);
+
+        # Time::HiRes values written by older releases can contain a decimal
+        # comma under the Windows process locale (for example 1785633742,27439).
+        # Cache expiry needs only whole seconds, so accept either historical
+        # fractional spelling and reduce it to a locale-independent integer. A
+        # damaged stamp is treated as infinitely old so it is reclaimed rather
+        # than pinning an unusable clone in the cache forever.
+        $stamp =~ s/[.,]\d+\z//;
+        $stamp = 0 unless $stamp =~ /^\d+\z/;
 
         next unless $age <= (time - $stamp);
 
@@ -479,7 +476,11 @@ sub write_clone_stamp {
     my $self = shift;
     my ($db) = @_;
 
-    my $stamp = time();
+    # Preserve subsecond resolution (callers use it to detect rapid successive
+    # clones), but make the serialized decimal separator locale-independent.
+    # Stringifying Time::HiRes::time on Windows may otherwise produce a comma.
+    my $stamp = '' . time();
+    $stamp =~ tr/,/./;
     open(my $fh, '>', $db->dir . '/cloned') or die "$!";
     print $fh $stamp, "\n";
     close($fh);

@@ -10,7 +10,7 @@ use POSIX ":sys_wait_h";
 use Scalar::Util qw/blessed/;
 use Time::HiRes qw/sleep time/;
 
-use DBIx::QuickDB::Util qw/clone_dir env_timeout remove_tree_robust disconnect_dbi_handles/;
+use DBIx::QuickDB::Util qw/clone_dir env_timeout remove_tree_or_quarantine disconnect_dbi_handles/;
 
 use DBIx::QuickDB::Watcher;
 
@@ -315,11 +315,11 @@ sub cleanup {
     # a second disconnect simply finds no matching handles.
     $self->_disconnect_handles;
 
-    # Best-effort, idempotent, and Windows-aware (retries while a transient lock
-    # clears). Errors are swallowed: the watcher daemon may be deleting this same
-    # directory concurrently, and either way the dir ends up gone. See
-    # DBIx::QuickDB::Util::remove_tree_robust.
-    remove_tree_robust($self->{+DIR}) if -d $self->{+DIR};
+    # Best-effort, idempotent, and Windows-aware. If retries cannot delete the
+    # tree, move it out of the canonical path and retry the quarantine at process
+    # shutdown. This is essential for SQLite on Windows: a briefly delete-pending
+    # file must not leave the database directory visible after the driver dies.
+    remove_tree_or_quarantine($self->{+DIR}) if -d $self->{+DIR};
     return;
 }
 

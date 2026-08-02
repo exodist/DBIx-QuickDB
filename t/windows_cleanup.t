@@ -7,6 +7,15 @@ use File::Temp qw/tempdir/;
 
 use DBIx::QuickDB::Util qw/disconnect_dbi_handles/;
 
+{
+    package Local::SQLiteLoadHandle;
+
+    sub new { bless {disconnects => $_[1], fail => $_[2]}, $_[0] }
+    sub do { die "SQL FAILED\n" if $_[0]->{fail}; return 1 }
+    sub disconnect { ${$_[0]->{disconnects}}++; return 1 }
+    sub errstr { 'fake DBI error' }
+}
+
 subtest windows_path_matching => sub {
     ok(
         DBIx::QuickDB::Util::_dbi_name_matches_dir(
@@ -48,6 +57,88 @@ subtest multiple_retained_handles => sub {
     ok(!$_->{Active}, 'retained SQLite handle was disconnected') for @dbh;
 };
 
+subtest sqlite_load_sql_disconnects_explicitly => sub {
+    require DBIx::QuickDB::Driver::SQLite;
+
+    my $dir = tempdir(CLEANUP => 1);
+    my $db = DBIx::QuickDB::Driver::SQLite->new(dir => $dir);
+
+    no warnings qw/redefine once/;
+    my $disconnects = 0;
+    local *DBIx::QuickDB::Driver::SQLite::connect = sub {
+        return Local::SQLiteLoadHandle->new(\$disconnects, 0);
+    };
+
+    is($db->load_sql(quickdb => 't/schema/sqlite.sql'), 1,
+        'SQLite load_sql returns the statement result');
+    is($disconnects, 1, 'SQLite load_sql explicitly disconnects its bootstrap handle');
+
+    local *DBIx::QuickDB::Driver::SQLite::connect = sub {
+        return Local::SQLiteLoadHandle->new(\$disconnects, 1);
+    };
+    like(
+        dies { $db->load_sql(quickdb => 't/schema/sqlite.sql') },
+        qr/SQL FAILED/,
+        'SQLite load_sql preserves a statement failure',
+    );
+    is($disconnects, 2, 'SQLite load_sql also disconnects after a statement failure');
+};
+
+subtest driver_quarantines_a_tree_that_survives_removal => sub {
+    require DBIx::QuickDB::Driver::SQLite;
+
+    my $base = tempdir(CLEANUP => 1);
+    my $dir = "$base/database";
+    make_path($dir);
+    open(my $fh, '>', "$dir/sqlite-file") or die "Could not create cleanup marker: $!";
+    print {$fh} "data\n";
+    close($fh);
+
+    my $db = DBIx::QuickDB::Driver::SQLite->new(dir => $dir, cleanup => 1);
+    my $real_remove = \&DBIx::QuickDB::Util::remove_tree_robust;
+
+    no warnings qw/redefine once/;
+    local *DBIx::QuickDB::Util::remove_tree_robust = sub {
+        my ($path) = @_;
+        return 0 if $path eq $dir;
+        return $real_remove->(@_);
+    };
+
+    $db->cleanup;
+
+    ok(!-d $dir, 'driver cleanup clears the canonical database path after deletion fails');
+    opendir(my $dh, $base) or die "Could not inspect cleanup directory: $!";
+    my @quarantine = map { "$base/$_" }
+        grep { /^database\.STALE-/ } readdir($dh);
+    closedir($dh);
+    is(scalar(@quarantine), 1, 'driver cleanup creates exactly one quarantine');
+    ok(-e "$quarantine[0]/sqlite-file", 'quarantine contains the undeleted database file');
+
+    $real_remove->($quarantine[0]);
+};
+
+subtest later_cleanup_retries_a_quarantine => sub {
+    my $base = tempdir(CLEANUP => 1);
+    my $first = "$base/first";
+    my $second = "$base/second";
+    make_path($first, $second);
+
+    my $real_remove = \&DBIx::QuickDB::Util::remove_tree_robust;
+    no warnings qw/redefine once/;
+    local *DBIx::QuickDB::Util::remove_tree_robust = sub {
+        return 0 if $_[0] eq $first;
+        return $real_remove->(@_);
+    };
+
+    my $stale = DBIx::QuickDB::Util::remove_tree_or_quarantine($first);
+    ok(defined($stale) && length($stale), 'failed removal created a quarantine');
+    ok(-d $stale, 'quarantine initially remains on disk');
+
+    is(DBIx::QuickDB::Util::remove_tree_or_quarantine($second), '',
+        'a later cleanup removed its own tree normally');
+    ok(!-d $stale, 'the later cleanup also retried the earlier quarantine');
+};
+
 subtest pool_never_rebuilds_in_stale_tree => sub {
     require DBIx::QuickDB::Pool;
 
@@ -63,10 +154,10 @@ subtest pool_never_rebuilds_in_stale_tree => sub {
     my $pool = DBIx::QuickDB::Pool->new(cache_dir => $cache);
     my $spec = {};
 
-    my $real_remove = \&DBIx::QuickDB::Pool::remove_tree_robust;
+    my $real_remove = \&DBIx::QuickDB::Util::remove_tree_robust;
     my $calls = 0;
     no warnings qw/redefine once/;
-    local *DBIx::QuickDB::Pool::remove_tree_robust = sub {
+    local *DBIx::QuickDB::Util::remove_tree_robust = sub {
         my ($path) = @_;
         return 0 if $path eq $dir && !$calls++;
         return $real_remove->(@_);
@@ -97,6 +188,33 @@ subtest pool_never_rebuilds_in_stale_tree => sub {
 
     $pool->clear_old_cache(0);
     is([$quarantines->()], [], 'a later cache sweep reclaims the quarantine from a path with spaces');
+};
+
+subtest locale_formatted_clone_timestamp => sub {
+    require DBIx::QuickDB::Pool;
+
+    my $base = tempdir(CLEANUP => 1);
+    my $cache = "$base/cache";
+    my $dir = "$cache/database-checksum";
+    my $empty = "$cache/empty-checksum";
+    make_path($dir);
+    make_path($empty);
+    open(my $fh, '>', "$dir/cloned") or die "Could not create clone stamp: $!";
+    print {$fh} "1234567890,125\n";
+    close($fh);
+    open(my $empty_fh, '>', "$empty/cloned") or die "Could not create empty clone stamp: $!";
+    close($empty_fh);
+
+    my $pool = DBIx::QuickDB::Pool->new(cache_dir => $cache);
+    my $warnings = '';
+    {
+        local $SIG{__WARN__} = sub { $warnings .= join '' => @_ };
+        $pool->clear_old_cache(0);
+    }
+
+    is($warnings, '', 'decimal-comma and empty clone timestamps emit no warnings');
+    ok(!-d $dir, 'decimal-comma clone timestamp expires normally');
+    ok(!-d $empty, 'empty clone timestamp is reclaimed instead of being pinned');
 };
 
 done_testing;
