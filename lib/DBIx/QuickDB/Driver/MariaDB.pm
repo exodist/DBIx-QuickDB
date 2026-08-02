@@ -4,6 +4,7 @@ use warnings;
 
 our $VERSION = '0.000058';
 
+use Carp qw/croak/;
 use IPC::Cmd qw/can_run/;
 use Capture::Tiny qw/capture/;
 use File::Basename qw/basename dirname/;
@@ -29,6 +30,13 @@ sub server_bin_list  { qw/mariadbd mysqld/ }
 sub client_bin_list  { qw/mariadb mysql/ }
 sub install_bin_list { qw/mariadb-install-db mysql_install_db/ }
 
+sub _install_root {
+    my ($this, $server) = @_;
+    $server //= $this->server_bin;
+    return undef unless $server;
+    return dirname(dirname($server));
+}
+
 # MariaDB's relocatable/source-style installs put the server in bin/ but the
 # installation helper in scripts/.  Searching PATH alone can therefore pair a
 # selected developer/vendor server with an unrelated system helper.  Prefer a
@@ -42,7 +50,7 @@ sub provider_info {
     my $server = $info->{server_bin} or return $info;
 
     my $bin_dir = dirname($server);
-    my $root    = dirname($bin_dir);
+    my $root    = $this->_install_root($server);
     my @names   = $this->install_bin_list;
 
     for my $dir ($bin_dir, File::Spec->catdir($root, 'scripts')) {
@@ -137,6 +145,16 @@ sub broken_version_check {
         . " server anyway.";
 }
 
+sub _bootstrap_installer_error {
+    my $this = shift;
+
+    my $root = $this->_install_root;
+
+    return "No executable 'mariadb-install-db' or 'mysql_install_db' found in the selected MariaDB installation"
+        . (defined($root) ? " ($root)" : "")
+        . ", needed for bootstrap; helpers from different installations are not used";
+}
+
 sub viable {
     my $this = shift;
     my ($spec) = @_;
@@ -154,6 +172,9 @@ sub viable {
     else {
         if ($spec->{bootstrap}) {
             push @bad => "'mysqld' and 'mariadbd' commands are missing, needed for bootstrap" unless $check{server} && -x $check{server};
+            my $install = $this->install_bin;
+            push @bad => $this->_bootstrap_installer_error
+                unless $install && -x $install;
         }
         elsif ($spec->{autostart}) {
             push @bad => "'mysqld' and 'mariadbd' commands are missing, needed for autostart" unless $check{server} && -x $check{server};
@@ -177,10 +198,13 @@ sub viable {
 sub bootstrap {
     my $self = shift;
 
+    my $install = $self->install_bin;
+    croak $self->_bootstrap_installer_error
+        unless $install && -x $install;
+
     my $init_file = $self->SUPER::bootstrap(@_);
     my $data_dir  = $self->{+DATA_DIR};
     my $cfg_file  = $self->{+CFG_FILE};
-    my $install   = $self->install_bin;
 
     # Bootstrap is much faster without InnoDB, we will turn InnoDB back on later, and things will use it.
     $self->write_config(
@@ -200,27 +224,21 @@ sub bootstrap {
     # mysql.event even for trigger DDL and information_schema.triggers.  Use
     # MariaDB's own installer so every version gets the complete, matching set
     # of system tables and companion data supplied by that installation.
-    #
-    if ($install && -x $install) {
-        # PERL5LIB can make the vendor script load modules from the application
-        # under test. Keep the helper isolated just as the MySQLCom path does.
-        local $ENV{PERL5LIB} = "";
-        my @root = $self->_run_as_root ? ('--user=root') : ();
-        $self->run_command(
-            [
-                $install,
-                "--defaults-file=$cfg_file",
-                "--datadir=$data_dir",
-                @root,
-            ]
-        );
-    }
-    else {
-        warn "No mariadb-install-db/mysql_install_db found for the selected MariaDB installation; bootstrapping without vendor system tables (trigger DDL and information_schema.triggers may fail on MariaDB 13.1+)\n";
-    }
+    # PERL5LIB can make the vendor script load modules from the application
+    # under test. Keep the helper isolated just as the MySQLCom path does.
+    local $ENV{PERL5LIB} = "";
+    my @root = $self->_run_as_root ? ('--user=root') : ();
+    $self->run_command(
+        [
+            $install,
+            "--defaults-file=$cfg_file",
+            "--datadir=$data_dir",
+            @root,
+        ]
+    );
 
-    # Whether the vendor installer ran or not, use the existing fast bootstrap
-    # for QuickDB's application database (and portable test-schema cleanup).
+    # Use the existing fast bootstrap for QuickDB's application database (and
+    # portable test-schema cleanup).
     $self->run_command([$self->start_command, '--bootstrap'], {stdin => $init_file});
 
     # Turn InnoDB back on
@@ -259,6 +277,24 @@ Should be either L<DBD::mysql> or L<DBD::MariaDB>. If not specified then
 DBD::MariaDB is preferred with a fallback to DBD::MySQL.
 
 =back
+
+=head1 BOOTSTRAP REQUIRES THE VENDOR INSTALLER
+
+Bootstrap requires an executable C<mariadb-install-db> or C<mysql_install_db>
+from the same installation as the selected MariaDB server. The driver first
+looks beside the server and under F<E<lt>rootE<gt>/scripts> (normally
+F<E<lt>rootE<gt>/bin> and F<E<lt>rootE<gt>/scripts> for a source-style
+installation). A helper found through C<PATH> is accepted only when it resolves
+under that same installation root; a helper from another MariaDB installation
+is not used.
+
+The vendor helper is required because a bare C<mariadbd --bootstrap> does not
+create the complete C<mysql> and performance-schema definitions. In
+particular, MariaDB 13.1 requires C<mysql.event> for trigger DDL and
+C<information_schema.triggers>.
+
+Autostarting an already initialized data directory and using C<load_sql>
+without bootstrap do not require the vendor helper.
 
 =head1 KNOWN BROKEN SERVER VERSIONS
 

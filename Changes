@@ -1,5 +1,14 @@
 {{$NEXT}}
 
+    - MariaDB bootstrap now requires an executable installer from the selected
+      installation. Missing mariadb-install-db/mysql_install_db makes bootstrap
+      nonviable, and direct bootstrap calls fail before creating a partial data
+      directory instead of warning and continuing with incomplete system tables.
+      Diagnostics identify the selected installation and explain that helpers
+      from other installations are intentionally ignored; the matching policy
+      and MariaDB 13.1 system-catalog requirement are now documented in the
+      MariaDB driver.
+
 0.000057  2026-08-01 16:52:20-07:00 America/Los_Angeles
 
     - MariaDB bootstrap now uses the installation-matched vendor helper, when
