@@ -1,5 +1,7 @@
 {{$NEXT}}
 
+0.000058  2026-08-01 19:18:06-07:00 America/Los_Angeles
+
     - MariaDB bootstrap now requires an executable installer from the selected
       installation. Missing mariadb-install-db/mysql_install_db makes bootstrap
       nonviable, and direct bootstrap calls fail before creating a partial data
