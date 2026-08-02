@@ -132,6 +132,17 @@ sub remove_tree_robust {
     return 0;
 }
 
+# Keep filesystem operations and retry pauses behind private functions so the
+# transient-failure sequence can be exercised deterministically in tests.
+sub _rename_tree {
+    return rename($_[0], $_[1]);
+}
+
+sub _quarantine_retry_pause {
+    sleep 0.2 if $^O eq 'MSWin32';
+    return;
+}
+
 # Remove a disposable tree. If deletion still fails after the platform-aware
 # retries above, move it away from its canonical name so callers never rebuild
 # or continue using a partially deleted database. The quarantine remains on the
@@ -148,18 +159,20 @@ sub remove_tree_or_quarantine {
     return '' if remove_tree_robust($dir, $opts);
 
     my $error;
-    for my $attempt (1 .. 10) {
+    my $max_attempts = 10;
+    for my $attempt (1 .. $max_attempts) {
         return '' unless -d $dir; # A concurrent watcher won the cleanup race.
 
         my $stale = join '-' => "$dir.STALE", $$, CORE::time(), $attempt;
         next if -e $stale;
 
-        if (rename($dir, $stale)) {
+        if (_rename_tree($dir, $stale)) {
             push @DEFERRED_REMOVE => $stale;
             return $stale;
         }
 
         $error = $!;
+        _quarantine_retry_pause() if $attempt < $max_attempts;
     }
 
     return '' unless -d $dir;

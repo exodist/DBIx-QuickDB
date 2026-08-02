@@ -2,6 +2,7 @@ use strict;
 use warnings;
 
 use Test2::V0;
+use Errno qw/EACCES/;
 use File::Path qw/make_path/;
 use File::Temp qw/tempdir/;
 
@@ -105,16 +106,102 @@ subtest driver_quarantines_a_tree_that_survives_removal => sub {
     };
 
     $db->cleanup;
+    my $cleanup_error_number = 0 + $!;
+    my $cleanup_error = "$!";
 
-    ok(!-d $dir, 'driver cleanup clears the canonical database path after deletion fails');
+    my $dir_gone = !-d $dir;
     opendir(my $dh, $base) or die "Could not inspect cleanup directory: $!";
-    my @quarantine = map { "$base/$_" }
-        grep { /^database\.STALE-/ } readdir($dh);
+    my @entries = grep { $_ ne '.' && $_ ne '..' } readdir($dh);
     closedir($dh);
-    is(scalar(@quarantine), 1, 'driver cleanup creates exactly one quarantine');
-    ok(-e "$quarantine[0]/sqlite-file", 'quarantine contains the undeleted database file');
+    my @quarantine = map { "$base/$_" }
+        grep { /^database\.STALE-/ } @entries;
 
-    $real_remove->($quarantine[0]);
+    unless ($dir_gone && @quarantine == 1) {
+        diag("cleanup OS error $cleanup_error_number: $cleanup_error");
+        diag('cleanup parent contains: ' . join(', ' => sort @entries));
+    }
+
+    ok($dir_gone, 'driver cleanup clears the canonical database path after deletion fails');
+    is(scalar(@quarantine), 1, 'driver cleanup creates exactly one quarantine');
+    if (@quarantine) {
+        ok(-e "$quarantine[0]/sqlite-file", 'quarantine contains the undeleted database file');
+        $real_remove->($quarantine[0]);
+    }
+    else {
+        fail('quarantine contains the undeleted database file');
+    }
+};
+
+subtest transient_quarantine_rename_is_retried => sub {
+    my $base = tempdir(CLEANUP => 1);
+    my $dir = "$base/database";
+    make_path($dir);
+
+    my $real_remove = \&DBIx::QuickDB::Util::remove_tree_robust;
+    my $renames = 0;
+    my $pauses = 0;
+
+    no warnings qw/redefine once/;
+    local *DBIx::QuickDB::Util::remove_tree_robust = sub {
+        return 0 if $_[0] eq $dir;
+        return $real_remove->(@_);
+    };
+    local *DBIx::QuickDB::Util::_rename_tree = sub {
+        $renames++;
+        if ($renames <= 2) {
+            $! = EACCES;
+            return 0;
+        }
+        return CORE::rename($_[0], $_[1]);
+    };
+    local *DBIx::QuickDB::Util::_quarantine_retry_pause = sub {
+        $pauses++;
+        return;
+    };
+
+    my $stale = DBIx::QuickDB::Util::remove_tree_or_quarantine($dir);
+    ok(defined($stale) && length($stale), 'transient rename failures eventually quarantine the tree');
+    is($renames, 3, 'rename was retried until it succeeded');
+    is($pauses, 2, 'each transient failure paused before retrying');
+    ok(!-d $dir && -d $stale, 'successful retry clears the canonical path');
+
+    $real_remove->($stale);
+};
+
+subtest driver_reports_terminal_cleanup_failure => sub {
+    require DBIx::QuickDB::Driver::SQLite;
+
+    my $base = tempdir(CLEANUP => 1);
+    my $dir = "$base/database";
+    make_path($dir);
+    my $db = DBIx::QuickDB::Driver::SQLite->new(dir => $dir, cleanup => 1);
+
+    my $real_remove = \&DBIx::QuickDB::Util::remove_tree_robust;
+    my $warnings = '';
+
+    no warnings qw/redefine once/;
+    local *DBIx::QuickDB::Util::remove_tree_robust = sub {
+        $! = EACCES;
+        return 0;
+    };
+    local *DBIx::QuickDB::Util::_rename_tree = sub {
+        $! = EACCES;
+        return 0;
+    };
+    local *DBIx::QuickDB::Util::_quarantine_retry_pause = sub { return };
+    local $SIG{__WARN__} = sub { $warnings .= join '' => @_ };
+
+    $db->cleanup;
+
+    like(
+        $warnings,
+        qr/Could not remove or quarantine database directory '\Q$dir\E' \(OS error @{[0 + EACCES]}:/,
+        'driver reports the directory and OS error when cleanup cannot clear the canonical path',
+    );
+    ok(-d $dir, 'terminal cleanup failure leaves the canonical path for diagnostics');
+
+    $real_remove->($dir);
+    $db = undef;
 };
 
 subtest later_cleanup_retries_a_quarantine => sub {

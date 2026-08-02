@@ -316,10 +316,20 @@ sub cleanup {
     $self->_disconnect_handles;
 
     # Best-effort, idempotent, and Windows-aware. If retries cannot delete the
-    # tree, move it out of the canonical path and retry the quarantine at process
-    # shutdown. This is essential for SQLite on Windows: a briefly delete-pending
-    # file must not leave the database directory visible after the driver dies.
-    remove_tree_or_quarantine($self->{+DIR}) if -d $self->{+DIR};
+    # tree, retry the quarantine rename with Windows-aware backoff, then retry a
+    # successful quarantine during later cleanups and at process shutdown. This
+    # is essential for SQLite on Windows: a briefly delete-pending file must not
+    # leave the database directory visible after the driver dies.
+    my $dir = $self->{+DIR};
+    if (-d $dir) {
+        my $removed = remove_tree_or_quarantine($dir);
+        unless (defined $removed) {
+            my $error_number = 0 + $!;
+            my $error = "$!";
+            warn "Could not remove or quarantine database directory '$dir' "
+                . "(OS error $error_number: $error)\n";
+        }
+    }
     return;
 }
 

@@ -1,5 +1,10 @@
 {{$NEXT}}
 
+    - Windows cleanup now backs off between quarantine rename attempts so a
+      transient sharing lock cannot defeat every retry in a tight loop. A
+      terminal removal failure reports the affected directory and OS error,
+      and the Windows regression tests preserve those diagnostics.
+
 0.000059  2026-08-01 20:28:29-07:00 America/Los_Angeles
 
     - Windows SQLite bootstrap now disconnects its private DBI handle
