@@ -1,0 +1,109 @@
+use strict;
+use warnings;
+
+use Test2::V0;
+use File::Temp qw/tempdir/;
+use File::Path qw/make_path/;
+use Cwd qw/abs_path/;
+
+# clone_dir's rsync path used to die with "rsync returned 5888" -- the raw wait
+# status, with no exit code, no signal, no paths and no stderr -- and never
+# retried. Exit 23 ("partial transfer due to error") is what two concurrent
+# rsyncs into one destination produce, so it is now retried a bounded number of
+# times, and every failure reports something an operator can act on.
+#
+# Util.pm resolves rsync via can_run() in a BEGIN block, so the only way to
+# substitute a fake one is to put it on $PATH in a CHILD process that has not
+# yet loaded the module.
+
+plan skip_all => "Requires a POSIX shell for the fake rsync" if $^O eq 'MSWin32';
+
+my $libdir = -d 'lib' ? abs_path('lib') : abs_path('../lib');
+plan skip_all => "Cannot locate lib/ directory" unless $libdir && -d $libdir;
+
+my $tmp = tempdir(CLEANUP => 1);
+my $bin = "$tmp/bin";
+make_path($bin);
+make_path("$tmp/src");
+make_path("$tmp/dest");
+
+open(my $srcfh, '>', "$tmp/src/afile") or die "Could not write source file: $!";
+print $srcfh "content\n";
+close($srcfh);
+
+# A fake rsync that records each invocation and exits with $FAKE_RSYNC_EXIT.
+open(my $fh, '>', "$bin/rsync") or die "Could not write fake rsync: $!";
+print $fh <<'SH';
+#!/bin/sh
+echo "fake rsync: simulated failure" >&2
+echo "call" >> "$FAKE_RSYNC_LOG"
+exit "$FAKE_RSYNC_EXIT"
+SH
+close($fh);
+chmod(0755, "$bin/rsync") or die "Could not chmod fake rsync: $!";
+
+# Run clone_dir in a child whose PATH finds the fake rsync first. Returns
+# ($stdout_plus_stderr, $call_count).
+sub run_clone {
+    my (%params) = @_;
+
+    my $log = "$tmp/calls-$params{tag}";
+    unlink($log);
+
+    my $script = 'require DBIx::QuickDB::Util; '
+        . 'DBIx::QuickDB::Util::clone_dir($ARGV[0], $ARGV[1]); '
+        . 'print "CLONE_OK\n";';
+
+    local $ENV{FAKE_RSYNC_EXIT} = $params{exit};
+    local $ENV{FAKE_RSYNC_LOG}  = $log;
+    local $ENV{PATH}            = "$bin:$ENV{PATH}";
+
+    my $out = `$^X -I'$libdir' -e '$script' '$tmp/src' '$tmp/dest' 2>&1`;
+
+    my $count = 0;
+    if (open(my $lfh, '<', $log)) {
+        $count++ while <$lfh>;
+        close($lfh);
+    }
+
+    return ($out, $count);
+}
+
+subtest exit_23_is_retried => sub {
+    my ($out, $count) = run_clone(exit => 23, tag => 'e23');
+
+    is($count, 3, "Exit 23 was retried up to the bounded limit (3 attempts total)");
+    unlike($out, qr/CLONE_OK/, "clone_dir died rather than reporting success");
+};
+
+subtest failure_message_is_actionable => sub {
+    my ($out, undef) = run_clone(exit => 23, tag => 'msg');
+
+    like($out, qr/exited 23/, "Reports the DECODED exit code, not a raw wait status");
+    unlike($out, qr/returned 5888/, "Does not report the raw wait status");
+    like($out, qr/\Q$tmp\E\/src/, "Names the source path");
+    like($out, qr/\Q$tmp\E\/dest/, "Names the destination path");
+    like($out, qr/simulated failure/, "Includes the captured rsync stderr");
+};
+
+subtest non_retryable_exit_fails_immediately => sub {
+    # 12 is a protocol error, and 24 ("vanished source files") means the source
+    # is gone -- neither is fixed by trying again.
+    my ($out, $count) = run_clone(exit => 12, tag => 'e12');
+    is($count, 1, "A non-retryable exit code is attempted exactly once");
+    like($out, qr/exited 12/, "Still reports the decoded exit code");
+
+    my ($out24, $count24) = run_clone(exit => 24, tag => 'e24');
+    is($count24, 1, "Exit 24 is not retried");
+    like($out24, qr/exited 24/, "Reports exit 24");
+};
+
+subtest success_is_not_retried => sub {
+    my ($out, $count) = run_clone(exit => 0, tag => 'ok');
+
+    is($count, 1, "A successful rsync runs exactly once");
+    like($out, qr/CLONE_OK/, "clone_dir returned normally");
+    like($out, qr/simulated failure/, "Captured stderr is still passed through on success");
+};
+
+done_testing;

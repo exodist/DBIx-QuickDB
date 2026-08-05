@@ -212,12 +212,15 @@ sub clone_dir {
 # signal, no paths, and no stderr, which had to be decoded by hand and then
 # correlated against unlabelled rsync lines in an interleaved parallel test log.
 sub _copy_error {
-    my ($cmd, $status, $src, $dest, $stderr) = @_;
+    my ($cmd, $status, $src, $dest, $stderr, $bang) = @_;
 
     my $msg = "$cmd failed copying '$src' -> '$dest': ";
 
+    # $bang is passed in rather than read from $! here: several filehandle ops
+    # and an unlink run between the system() and this call, any of which would
+    # have overwritten $! and left the reason blank.
     if ($status == -1) {
-        $msg .= "could not execute ($!)";
+        $msg .= "could not execute (" . (defined($bang) ? $bang : $!) . ")";
     }
     elsif (my $sig = $status & 127) {
         $msg .= "terminated by signal $sig" . (($status & 128) ? " (core dumped)" : "");
@@ -232,27 +235,43 @@ sub _copy_error {
 }
 
 # Run $cmd with its stderr captured to a scratch file, returning ($status,
-# $stderr). Only stderr is redirected: rsync writes -vP progress to STDOUT, so
-# verbose runs still stream live exactly as before.
+# $stderr, $errno). Only stderr is redirected: rsync writes -vP progress to
+# STDOUT, so verbose runs still stream live exactly as before.
 sub _run_captured {
     my (@cmd) = @_;
 
     require File::Temp;
-    my ($fh, $file) = File::Temp::tempfile("qdb-copy-err-$$-XXXXXXXX", TMPDIR => 1, UNLINK => 0);
+
+    # UNLINK => 1 so the scratch file cannot leak if we die before the explicit
+    # unlink below.
+    my ($fh, $file) = File::Temp::tempfile("qdb-copy-err-$$-XXXXXXXX", TMPDIR => 1, UNLINK => 1);
     close($fh);
 
-    my $status;
-    {
-        no warnings 'once';
-        open(my $save, '>&', \*STDERR) or die "Could not save STDERR: $!";
-        open(STDERR, '>', $file) or die "Could not redirect STDERR: $!";
+    no warnings 'once';
+    open(my $save, '>&', \*STDERR) or die "Could not save STDERR: $!";
+
+    # Restore STDERR on EVERY path, including a die from the redirect itself.
+    # Reopening STDERR closes it first, so bailing out mid-way would strand the
+    # process with no STDERR at all -- and free fd 2 for the next open()
+    # anywhere in the program, which a later child would then inherit as its
+    # stderr.
+    my ($status, $bang);
+    my $ok = eval {
+        open(STDERR, '>', $file) or die "Could not redirect STDERR to '$file': $!";
 
         system(@cmd);
-        $status = $?;
 
-        open(STDERR, '>&', $save) or die "Could not restore STDERR: $!";
-        close($save);
-    }
+        # Both before anything else can clobber them.
+        ($status, $bang) = ($?, $!);
+
+        1;
+    };
+    my $err = $@;
+
+    open(STDERR, '>&', $save) or warn "Could not restore STDERR: $!";
+    close($save);
+
+    die $err unless $ok;
 
     my $stderr = '';
     if (open(my $rh, '<', $file)) {
@@ -262,7 +281,7 @@ sub _run_captured {
     }
     unlink($file);
 
-    return ($status, $stderr);
+    return ($status, $stderr, $bang);
 }
 
 # rsync exit 23 is "partial transfer due to error". Two concurrent rsyncs into
@@ -294,7 +313,7 @@ sub _clone_dir_rsync {
     );
 
     for my $try (1 .. $RSYNC_RETRIES) {
-        my ($status, $stderr) = _run_captured(@cmd);
+        my ($status, $stderr, $bang) = _run_captured(@cmd);
 
         unless ($status) {
             print STDERR $stderr if length $stderr;
@@ -303,7 +322,7 @@ sub _clone_dir_rsync {
 
         my $code = ($status == -1 || ($status & 127)) ? undef : ($status >> 8);
 
-        die _copy_error($RSYNC, $status, $src, $dest, $stderr)
+        die _copy_error($RSYNC, $status, $src, $dest, $stderr, $bang)
             if !defined($code) || $code != 23 || $try == $RSYNC_RETRIES;
 
         sleep(0.25 * $try);
@@ -317,8 +336,8 @@ sub _clone_dir_cp {
     my $err;
     remove_tree($dest, {safe => 1, keep_root => 1, error => \$err}) if -d $dest;
 
-    my ($status, $stderr) = _run_captured($CP, '-a', $params{verbose} ? ('-v') : (), "$src/.", $dest);
-    die _copy_error($CP, $status, $src, $dest, $stderr) if $status;
+    my ($status, $stderr, $bang) = _run_captured($CP, '-a', $params{verbose} ? ('-v') : (), "$src/.", $dest);
+    die _copy_error($CP, $status, $src, $dest, $stderr, $bang) if $status;
     print STDERR $stderr if length $stderr;
 
     return;

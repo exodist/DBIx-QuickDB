@@ -5,6 +5,11 @@ use Test2::V0;
 use POSIX qw/:sys_wait_h/;
 use File::Temp qw/tempdir/;
 
+# Without this, "sleep 0.05" below is CORE::sleep(0) and each 100-iteration poll
+# budget collapses from 5 seconds to about 5 milliseconds -- which is enough
+# unloaded but flakes under the suite's own -j16 load.
+use Time::HiRes qw/sleep/;
+
 use DBIx::QuickDB::Watcher;
 
 # The watcher's server is its own child and nothing else reaps it, so a server
@@ -126,23 +131,47 @@ subtest missing_child_is_not_reported_collected => sub {
     ok(!-f $file, "No status invented for a pid whose status we cannot read");
 };
 
-subtest sigchld_ignore_does_not_orphan => sub {
+subtest sigchld_ignore_auto_reap => sub {
     my $sdir = tempdir(CLEANUP => 1);
+    my $file = DBIx::QuickDB::Watcher->server_exit_status_file($sdir);
 
-    # Reproduce the inherited-SIG_IGN case directly: with SIGCHLD ignored the
-    # kernel reaps the child itself and waitpid can only ever return -1.
-    local $SIG{CHLD} = 'IGNORE';
+    # The inherited-SIG_IGN case: with SIGCHLD ignored the kernel reaps the
+    # child itself. Note it does NOT make waitpid return -1 for a LIVE child --
+    # that still returns 0. -1 appears only once the child has died and been
+    # auto-reaped, at which point its status is gone for good.
+    #
+    # So this is the one route by which a server can vanish without
+    # _reap_server ever seeing a real reap. It must report not-collected, so
+    # teardown still takes its normal kill path rather than assuming the job is
+    # done, and it must not invent a status it never read.
+    my $pid;
+    {
+        local $SIG{CHLD} = 'IGNORE';
 
-    my $pid = fork();
-    die "Could not fork: $!" unless defined $pid;
-    if (!$pid) { sleep 30; POSIX::_exit(0) }
+        $pid = fork();
+        die "Could not fork: $!" unless defined $pid;
+        if (!$pid) { POSIX::_exit(7) }
 
-    ok(
-        !DBIx::QuickDB::Watcher->_reap_server($pid, $sdir),
-        "A live server is never reported collected, even when SIGCHLD is ignored"
-    );
+        is(DBIx::QuickDB::Watcher->_reap_server($pid, $sdir), 0, "A live child reports not-collected (waitpid gave 0)");
 
-    kill('KILL', $pid);
+        # Wait for the kernel to auto-reap, which is what makes waitpid return -1.
+        my $gone = 0;
+        for (1 .. 100) {
+            $gone = (waitpid($pid, WNOHANG) < 0) ? 1 : 0;
+            last if $gone;
+            sleep 0.05;
+        }
+
+        ok($gone, "Kernel auto-reaped the child, so waitpid now returns -1");
+
+        is(
+            DBIx::QuickDB::Watcher->_reap_server($pid, $sdir),
+            0,
+            "An auto-reaped child still reports not-collected, so teardown keeps its kill path"
+        );
+    }
+
+    ok(!-f $file, "No status invented for a child whose status the kernel consumed");
 };
 
 subtest reap_survives_unwritable_dir => sub {

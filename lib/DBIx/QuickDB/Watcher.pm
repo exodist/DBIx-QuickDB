@@ -279,14 +279,18 @@ sub _reap_server {
         $status = $?;
     }
 
-    # Report collected ONLY for a real reap ($got == $pid). 0 means still
-    # running. Negative means "no such child", which does NOT prove the server
-    # is dead: a SIGCHLD disposition of IGNORE in the owning application is
-    # inherited across fork and PRESERVED across exec, and makes the kernel
-    # auto-reap the server behind our back. Treating that as collected would
-    # skip teardown's kill and orphan a live server holding the data dir. So
-    # report not-collected and leave the kill path behaving exactly as it did
-    # before this reaping existed.
+    # Report collected ONLY for a real reap ($got > 0, which for a targeted
+    # waitpid means $got == $pid). 0 means the server is still running.
+    #
+    # Negative is ECHILD: there is no child to wait on, and we cannot tell WHY.
+    # It covers "died and the kernel auto-reaped it" (a SIGCHLD disposition of
+    # IGNORE in the owning application is inherited across fork and preserved
+    # across exec, so the kernel reaps behind our back) but equally "this pid
+    # was never our child" or "something else already collected it". We get no
+    # status out of it either way, so claiming the server was collected would be
+    # asserting more than we know -- and teardown keys off that claim to decide
+    # whether it may skip the kill. Report not-collected instead, which leaves
+    # the kill path behaving exactly as it did before this reaping existed.
     return 0 unless $got > 0;
 
     my $file = $class->server_exit_status_file($dir);
@@ -612,11 +616,13 @@ sub wait {
     # loop reaps a server that dies on its own, which can be minutes earlier,
     # so the window is wide enough to matter on a busy host.
     #
-    # Two proofs, both meaning "terminate ran to completion, so the server was
-    # reaped": the recorded exit status is present, or the data dir it lived in
-    # is gone (removal happens only after the kill/reap). Neither holds when the
-    # watcher died abnormally -- which is precisely the case the probe exists
-    # for, so it still runs there.
+    # Two independent proofs that the server was reaped. Either suffices, and
+    # they establish it by different routes: a recorded exit status means the
+    # WATCH LOOP reaped it (possibly long before the watcher exited), while a
+    # missing data dir means _watcher_terminate ran to completion, since removal
+    # happens only after the kill and reap. Neither holds when the watcher died
+    # abnormally -- which is precisely the case the probe exists for, so it
+    # still runs there.
     my $reaped_dir = $self->{+DATA_DIR};
     my $known_dead
         = $reaped_dir
