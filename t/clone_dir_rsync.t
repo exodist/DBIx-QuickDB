@@ -120,6 +120,25 @@ subtest recovered_retry_is_not_silent => sub {
     like($out, qr/simulated failure on call 1/, "The warning carries the FAILED attempt's stderr");
 };
 
+subtest closed_stderr_still_copies => sub {
+    # Capturing stderr must never cost the copy itself. A caller that has CLOSED
+    # STDERR outright -- a daemonizer closing inherited descriptors -- makes the
+    # save-dup of fd 2 fail with EBADF, and such a caller copied perfectly well
+    # before any of this capture existed. Uses the real rsync deliberately: this
+    # is about the capture plumbing, not the retry logic.
+    my $dest = "$tmp/dest-closed";
+
+    my $script = 'require DBIx::QuickDB::Util; close(STDERR);'
+        . ' my $ok = eval { DBIx::QuickDB::Util::clone_dir($ARGV[0], $ARGV[1]); 1 };'
+        . ' my $e = $@; open(STDERR, ">&", \*STDOUT);'
+        . ' print $ok ? "COPY_OK\n" : "COPY_DIED: $e\n";';
+
+    my $out = `$^X -I'$libdir' -e '$script' '$tmp/src' '$dest' 2>&1`;
+
+    like($out, qr/COPY_OK/, "clone_dir still copies when the caller has closed STDERR");
+    ok(-f "$dest/afile", "The file really was copied");
+};
+
 subtest non_retryable_exit_fails_immediately => sub {
     # 12 is a protocol error, and 24 ("vanished source files") means the source
     # is gone -- neither is fixed by trying again.

@@ -15,9 +15,17 @@
       'jdoe@corp.example.com' or 'DOMAIN\jdoe' previously went into the
       File::Temp template verbatim, where a '/' made tempdir look for a
       nonexistent subdirectory, and an over-long name ate into the 107-byte unix
-      socket path budget. The instance dir template also drops to six X's,
-      matching the clone template, to spend as little of that budget as possible
-      now that it carries a pid.
+      socket path budget.
+    - UPGRADE NOTE: adding the pid makes each instance directory name up to 8
+      characters longer, and that name has to fit inside the 107-byte limit on
+      unix socket paths along with instance_dir itself and the server's socket
+      name. An instance_dir long enough to have been near that limit already can
+      therefore stop working, with the server failing to start. The name is kept
+      as short as it can be otherwise (the random part stays at six characters
+      and the user prefix is now capped, so long login names actually produce
+      SHORTER names than before), but the pid itself is not optional: without it
+      two processes can converge on one directory and corrupt a database. Use a
+      shorter instance_dir if you hit this.
     - clone_dir failures now report the decoded exit code (and any terminating
       signal), the source and destination paths, and rsync's captured stderr,
       instead of a raw wait status such as "rsync returned 5888". rsync verbose

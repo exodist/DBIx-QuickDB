@@ -261,7 +261,22 @@ sub _run_captured {
         UNLINK => 1,
     );
 
-    open(my $save, '>&', \*STDERR) or die "Could not save STDERR: $!";
+    # Saving fd 2 is BEST EFFORT. A caller that has closed STDERR outright --
+    # a daemonizer closing inherited descriptors, say -- makes this dup fail
+    # with EBADF, and such a caller could copy perfectly well before this
+    # capture existed. Failing an entire multi-gigabyte clone because we could
+    # not set up diagnostics for it would be a plain regression, so fall back to
+    # running uncaptured: no stderr to report, but the copy still happens.
+    my $save;
+    unless (open($save, '>&', \*STDERR)) {
+        close($fh);
+        unlink($file);
+
+        system(@cmd);
+        my ($st, $bg) = ($?, $!);
+
+        return ($st, '', $bg);
+    }
 
     # Restore STDERR on EVERY path, including a die from the redirect itself.
     # Reopening STDERR closes it first, so bailing out mid-way would strand the
