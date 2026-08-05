@@ -56,10 +56,24 @@ for my $file (@files) {
     $content =~ s{^(=\w+.*?)(^=cut[^\n]*$|\z)}{"\n" x (($1 . $2) =~ tr/\n//)}gmse;
 
     while ($content =~ m/\b(tempdir|tempfile)\s*\(/g) {
-        my $fn   = $1;
-        my $pos  = pos($content);
-        my $no   = 1 + (substr($content, 0, $pos) =~ tr/\n//);
-        my $rest = substr($content, $pos);
+        my $fn     = $1;
+        my $pos    = pos($content);
+        my $before = substr($content, 0, $pos);
+        my $no     = 1 + ($before =~ tr/\n//);
+        my $rest   = substr($content, $pos);
+
+        # Skip mentions inside a comment. This matters more than it looks:
+        # failing to verify a template is a hard failure below, so without this
+        # any prose in lib/ that happens to write tempdir() -- and this
+        # distribution's comments do discuss these calls by name -- would turn
+        # the suite red for text that is not a call site at all.
+        #
+        # Judged by "is there a # earlier on this line", which also covers
+        # trailing comments. A '#' inside a string earlier on the same line
+        # would make us skip a real call, which is merely the old behavior and
+        # far better than crying wolf.
+        my $line_start = rindex($before, "\n") + 1;
+        next if substr($before, $line_start) =~ m/#/;
 
         # The template is the first argument. Matching from the open paren
         # rather than within a single line means a call broken across lines --

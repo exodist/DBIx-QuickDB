@@ -7,9 +7,12 @@
       processes copy into one destination and corrupt a clone. The 0.000053 fix
       covered DB-QUICK-* and DB-QUICK-CLONE-* but missed this call site, which
       is the only one used when a Pool has instance_dir configured. A new
-      regression test fails on any pid-free literal tempdir/tempfile template in
-      lib/ (it scans source text, so a template built from a variable or split
-      across lines is out of its reach).
+      regression test fails on any pid-free tempdir/tempfile template in lib/.
+      It scans source text: a call split across lines is still checked, and a
+      template it cannot verify statically (built from a variable, or omitted so
+      File::Temp supplies its pid-free default) is reported as unverifiable
+      rather than passed over. A template hidden inside a heredoc could still
+      evade it, which is what the test's exact-count assertion guards against.
     - Pool instance directory names are now sanitized and length-capped, via the
       new Pool->instance_dir_user. An LDAP or AD style login such as
       'jdoe@corp.example.com' or 'DOMAIN\jdoe' previously went into the
