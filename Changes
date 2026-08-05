@@ -7,7 +7,17 @@
       processes copy into one destination and corrupt a clone. The 0.000053 fix
       covered DB-QUICK-* and DB-QUICK-CLONE-* but missed this call site, which
       is the only one used when a Pool has instance_dir configured. A new
-      regression test fails on any pid-free tempdir/tempfile template in lib/.
+      regression test fails on any pid-free literal tempdir/tempfile template in
+      lib/ (it scans source text, so a template built from a variable or split
+      across lines is out of its reach).
+    - Pool instance directory names are now sanitized and length-capped, via the
+      new Pool->instance_dir_user. An LDAP or AD style login such as
+      'jdoe@corp.example.com' or 'DOMAIN\jdoe' previously went into the
+      File::Temp template verbatim, where a '/' made tempdir look for a
+      nonexistent subdirectory, and an over-long name ate into the 107-byte unix
+      socket path budget. The instance dir template also drops to six X's,
+      matching the clone template, to spend as little of that budget as possible
+      now that it carries a pid.
     - clone_dir failures now report the decoded exit code (and any terminating
       signal), the source and destination paths, and rsync's captured stderr,
       instead of a raw wait status such as "rsync returned 5888". rsync verbose

@@ -10,6 +10,17 @@ use File::Temp qw/tempdir/;
 # unloaded but flakes under the suite's own -j16 load.
 use Time::HiRes qw/sleep/;
 
+# Everything here is POSIX process semantics: zombies, ECHILD, SIGCHLD auto-reap,
+# and a terminating signal encoded in the low 7 bits of the wait status. On
+# MSWin32 perl sets $? as (exitcode & 0xff) << 8, so those bits are always zero
+# and "$status & 127 == 9" can never hold. The watcher itself is never built
+# there either -- SQLite and DuckDB are the usable drivers on Windows and both
+# make start/stop no-ops -- so there is nothing for this file to cover. Matches
+# the guards in t/watcher_owner_death.t, t/watcher_fast_kill.t, t/fast_destroy.t,
+# t/clone_cleanup.t and t/stop_socket_cleanup.t.
+skip_all "POSIX wait-status and zombie semantics do not exist on $^O"
+    if $^O eq 'MSWin32';
+
 use DBIx::QuickDB::Watcher;
 
 # The watcher's server is its own child and nothing else reaps it, so a server
@@ -24,6 +35,22 @@ use DBIx::QuickDB::Watcher;
 # parent, so it cannot waitpid.
 
 my $dir = tempdir(CLEANUP => 1);
+
+# Read the recorded wait status. Returns -1 rather than dying when the file is
+# absent, so a poll budget exhausted on a loaded host fails the assertion that
+# follows instead of aborting the whole file with "Dubious".
+sub read_status {
+    my ($file) = @_;
+
+    open(my $fh, '<', $file) or do {
+        diag("Could not open '$file': $!");
+        return -1;
+    };
+    chomp(my $status = <$fh> // '');
+    close($fh);
+
+    return length($status) ? $status : -1;
+}
 
 subtest zombie_defeats_kill_0 => sub {
     my $pid = fork();
@@ -60,9 +87,7 @@ subtest reap_records_status => sub {
     ok($reaped, "Reaped the exited child");
     ok(-f $file, "Status file was written");
 
-    open(my $fh, '<', $file) or die "Could not open '$file': $!";
-    chomp(my $status = <$fh>);
-    close($fh);
+    my $status = read_status($file);
 
     is($status >> 8, 42, "Recorded the child's exit value");
     is($status & 127, 0, "No terminating signal recorded");
@@ -95,11 +120,7 @@ subtest reap_records_signal => sub {
 
     ok($reaped, "Reaped the killed child");
 
-    open(my $fh, '<', $file) or die "Could not open '$file': $!";
-    chomp(my $status = <$fh>);
-    close($fh);
-
-    is($status & 127, 9, "Recorded SIGKILL as the terminating signal");
+    is(read_status($file) & 127, 9, "Recorded SIGKILL as the terminating signal");
 };
 
 subtest running_server_is_not_reaped => sub {

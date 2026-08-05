@@ -69,15 +69,15 @@ sub run_clone {
     return ($out, $count);
 }
 
-subtest exit_23_is_retried => sub {
+subtest exit_23_is_retried_and_reported => sub {
+    # One run covers both the retry count and the message: driving the full
+    # 3-attempt path costs a child perl plus the backoff sleeps, and this suite
+    # is already CPU-saturated at -j16 -- spending that twice measurably
+    # increased contention elsewhere.
     my ($out, $count) = run_clone(exit => 23, tag => 'e23');
 
     is($count, 3, "Exit 23 was retried up to the bounded limit (3 attempts total)");
     unlike($out, qr/CLONE_OK/, "clone_dir died rather than reporting success");
-};
-
-subtest failure_message_is_actionable => sub {
-    my ($out, undef) = run_clone(exit => 23, tag => 'msg');
 
     like($out, qr/exited 23/, "Reports the DECODED exit code, not a raw wait status");
     unlike($out, qr/returned 5888/, "Does not report the raw wait status");

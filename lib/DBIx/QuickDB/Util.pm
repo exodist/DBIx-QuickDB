@@ -247,7 +247,6 @@ sub _run_captured {
     my ($fh, $file) = File::Temp::tempfile("qdb-copy-err-$$-XXXXXXXX", TMPDIR => 1, UNLINK => 1);
     close($fh);
 
-    no warnings 'once';
     open(my $save, '>&', \*STDERR) or die "Could not save STDERR: $!";
 
     # Restore STDERR on EVERY path, including a die from the redirect itself.
