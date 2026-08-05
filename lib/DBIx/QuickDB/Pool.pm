@@ -281,7 +281,25 @@ sub fetch_db {
     if (my $dir = $self->{+INSTANCE_DIR}) {
         require File::Temp;
         my $user = $ENV{USER} // $ENV{USERNAME} // 'quickdb';
-        $add_args{dir} = File::Temp::tempdir("$user-XXXXXX", CLEANUP => 0, DIR => $dir);
+
+        # Sanitize: this is interpolated into a File::Temp template, and a '/'
+        # in it would send tempdir looking for a subdir of $dir that does not
+        # exist, failing with a confusing error. (Not a traversal risk -- the
+        # parent is pinned by DIR below.)
+        $user =~ s/[^\w.-]+/_/g;
+        $user = 'quickdb' unless length $user;
+
+        # $$ in the template for the same reason as build_db and clone:
+        # File::Temp draws names from rand(), so forked or identically-seeded
+        # processes (e.g. a suite that calls srand($fixed) in every test
+        # process) walk the same name sequence. mkdir is exclusive, so two
+        # LIVE instances never share a dir -- the hazard is name RECYCLING.
+        # Every process tries the freed name first, and instances are created
+        # and destroyed continuously, so a delete/create race between unrelated
+        # jobs stops being unlikely and becomes routine: two processes rsync
+        # into one path and corrupt the clone. This site was missed when the
+        # other two templates gained their pid.
+        $add_args{dir} = File::Temp::tempdir("$user-$$-XXXXXXXX", CLEANUP => 0, DIR => $dir);
     }
 
     return $from->clone(autostart => 1, autostop => 1, cleanup => 1, %add_args, %{$spec->{clone_args} || {}}, %params);
