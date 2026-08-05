@@ -1,0 +1,165 @@
+use strict;
+use warnings;
+
+use Test2::V0;
+use POSIX qw/:sys_wait_h/;
+use File::Temp qw/tempdir/;
+
+use DBIx::QuickDB::Watcher;
+
+# The watcher's server is its own child and nothing else reaps it, so a server
+# that dies on its own used to linger as a zombie for the life of the watcher.
+# kill(0) succeeds on a zombie, so the owning process could not tell a crashed
+# server from a slow one: start() reported "server process is alive (pid N)" for
+# a server that had already aborted, and waited out the entire start timeout
+# instead of failing in the ~100ms the server took to die.
+#
+# The watcher now reaps the server and records its wait status in the instance
+# dir, which is the only channel available -- the owner is not the server's
+# parent, so it cannot waitpid.
+
+my $dir = tempdir(CLEANUP => 1);
+
+subtest zombie_defeats_kill_0 => sub {
+    my $pid = fork();
+    die "Could not fork: $!" unless defined $pid;
+    if (!$pid) { POSIX::_exit(0) }
+
+    # Give it a moment to exit without reaping it.
+    sleep 1;
+
+    ok(kill(0, $pid), "kill(0) still succeeds on the unreaped (zombie) child")
+        or diag("This premise is what made the old 'alive' probe wrong");
+
+    waitpid($pid, 0);
+};
+
+subtest reap_records_status => sub {
+    my $sdir = tempdir(CLEANUP => 1);
+    my $file = DBIx::QuickDB::Watcher->server_exit_status_file($sdir);
+
+    my $pid = fork();
+    die "Could not fork: $!" unless defined $pid;
+    if (!$pid) { POSIX::_exit(42) }
+
+    ok(!-f $file, "No status file before the reap");
+
+    # Poll exactly as the watch loop does.
+    my $reaped = 0;
+    for (1 .. 100) {
+        $reaped = DBIx::QuickDB::Watcher->_reap_server($pid, $sdir);
+        last if $reaped;
+        sleep 0.05;
+    }
+
+    ok($reaped, "Reaped the exited child");
+    ok(-f $file, "Status file was written");
+
+    open(my $fh, '<', $file) or die "Could not open '$file': $!";
+    chomp(my $status = <$fh>);
+    close($fh);
+
+    is($status >> 8, 42, "Recorded the child's exit value");
+    is($status & 127, 0, "No terminating signal recorded");
+
+    # A second call cannot reap again (waitpid now returns -1), so it reports
+    # not-collected -- only a real reap counts, per the SIGCHLD-ignore hazard
+    # covered below. This is harmless because the watch loop latches the first
+    # true result and stops calling. It must stay quiet and leave the recorded
+    # status alone.
+    ok(!DBIx::QuickDB::Watcher->_reap_server($pid, $sdir), "Re-reap reports not-collected and does not die");
+    ok(-f $file, "Re-reap left the recorded status in place");
+};
+
+subtest reap_records_signal => sub {
+    my $sdir = tempdir(CLEANUP => 1);
+    my $file = DBIx::QuickDB::Watcher->server_exit_status_file($sdir);
+
+    my $pid = fork();
+    die "Could not fork: $!" unless defined $pid;
+    if (!$pid) { sleep 30; POSIX::_exit(0) }
+
+    kill('KILL', $pid);
+
+    my $reaped = 0;
+    for (1 .. 100) {
+        $reaped = DBIx::QuickDB::Watcher->_reap_server($pid, $sdir);
+        last if $reaped;
+        sleep 0.05;
+    }
+
+    ok($reaped, "Reaped the killed child");
+
+    open(my $fh, '<', $file) or die "Could not open '$file': $!";
+    chomp(my $status = <$fh>);
+    close($fh);
+
+    is($status & 127, 9, "Recorded SIGKILL as the terminating signal");
+};
+
+subtest running_server_is_not_reaped => sub {
+    my $sdir = tempdir(CLEANUP => 1);
+    my $file = DBIx::QuickDB::Watcher->server_exit_status_file($sdir);
+
+    my $pid = fork();
+    die "Could not fork: $!" unless defined $pid;
+    if (!$pid) { sleep 30; POSIX::_exit(0) }
+
+    ok(!DBIx::QuickDB::Watcher->_reap_server($pid, $sdir), "Live child is not reported reaped");
+    ok(!-f $file, "No status file written for a live server");
+
+    kill('KILL', $pid);
+    waitpid($pid, 0);
+};
+
+subtest missing_child_is_not_reported_collected => sub {
+    my $sdir = tempdir(CLEANUP => 1);
+    my $file = DBIx::QuickDB::Watcher->server_exit_status_file($sdir);
+
+    # A pid that is not our child: waitpid returns -1. That does NOT prove the
+    # server is dead -- a SIGCHLD disposition of IGNORE in the owning
+    # application is inherited across fork and preserved across exec, and makes
+    # the kernel auto-reap the server behind the watcher's back. Reporting it
+    # collected would make teardown skip the kill and orphan a LIVE server
+    # holding the data dir, so only a real reap counts.
+    ok(!DBIx::QuickDB::Watcher->_reap_server($$, $sdir), "Non-child pid is NOT reported collected");
+    ok(!-f $file, "No status invented for a pid whose status we cannot read");
+};
+
+subtest sigchld_ignore_does_not_orphan => sub {
+    my $sdir = tempdir(CLEANUP => 1);
+
+    # Reproduce the inherited-SIG_IGN case directly: with SIGCHLD ignored the
+    # kernel reaps the child itself and waitpid can only ever return -1.
+    local $SIG{CHLD} = 'IGNORE';
+
+    my $pid = fork();
+    die "Could not fork: $!" unless defined $pid;
+    if (!$pid) { sleep 30; POSIX::_exit(0) }
+
+    ok(
+        !DBIx::QuickDB::Watcher->_reap_server($pid, $sdir),
+        "A live server is never reported collected, even when SIGCHLD is ignored"
+    );
+
+    kill('KILL', $pid);
+};
+
+subtest reap_survives_unwritable_dir => sub {
+    my $pid = fork();
+    die "Could not fork: $!" unless defined $pid;
+    if (!$pid) { POSIX::_exit(0) }
+
+    my $reaped = 0;
+    for (1 .. 100) {
+        # Recording must never die -- that would take the watcher down and
+        # orphan a live server.
+        $reaped = DBIx::QuickDB::Watcher->_reap_server($pid, "$dir/does/not/exist");
+        last if $reaped;
+        sleep 0.05;
+    }
+
+    ok($reaped, "Reaped even though the status file could not be written");
+};
+
+done_testing;

@@ -15,6 +15,14 @@
     - clone_dir now retries an rsync exit 23 ("partial transfer due to error")
       twice before giving up, without pre-cleaning the destination, since
       "rsync -a --delete" is idempotent and self-healing.
+    - The watcher now reaps its server instead of leaving a server that dies on
+      its own as a zombie for the watcher's lifetime. kill(0) succeeds on a
+      zombie, so start() reported a server that had already aborted as "server
+      process is alive (pid N)" and then waited out the entire
+      QDB_START_TIMEOUT. The watcher records the wait status in the instance
+      dir, so start() now fails in milliseconds with the real exit status (plus
+      the launch log it already captured) rather than after a full timeout, and
+      teardown skips signalling a pid it has already reaped.
     - The watcher no longer re-execs itself with a hardcoded relative "-Ilib".
       That resolved against the current working directory, so a process whose
       CWD contained lib/DBIx/QuickDB/Watcher.pm ran a different version of the
