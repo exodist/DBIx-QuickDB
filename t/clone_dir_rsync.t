@@ -32,11 +32,17 @@ print $srcfh "content\n";
 close($srcfh);
 
 # A fake rsync that records each invocation and exits with $FAKE_RSYNC_EXIT.
+# When FAKE_RSYNC_OK_AFTER is set it succeeds once that many calls have been
+# made, which models a genuinely transient failure that a retry recovers from.
 open(my $fh, '>', "$bin/rsync") or die "Could not write fake rsync: $!";
 print $fh <<'SH';
 #!/bin/sh
-echo "fake rsync: simulated failure" >&2
 echo "call" >> "$FAKE_RSYNC_LOG"
+echo "fake rsync: simulated failure" >&2
+if [ -n "$FAKE_RSYNC_OK_AFTER" ]; then
+    calls=$(wc -l < "$FAKE_RSYNC_LOG")
+    if [ "$calls" -ge "$FAKE_RSYNC_OK_AFTER" ]; then exit 0; fi
+fi
 exit "$FAKE_RSYNC_EXIT"
 SH
 close($fh);
@@ -54,9 +60,10 @@ sub run_clone {
         . 'DBIx::QuickDB::Util::clone_dir($ARGV[0], $ARGV[1]); '
         . 'print "CLONE_OK\n";';
 
-    local $ENV{FAKE_RSYNC_EXIT} = $params{exit};
-    local $ENV{FAKE_RSYNC_LOG}  = $log;
-    local $ENV{PATH}            = "$bin:$ENV{PATH}";
+    local $ENV{FAKE_RSYNC_EXIT}     = $params{exit};
+    local $ENV{FAKE_RSYNC_LOG}      = $log;
+    local $ENV{FAKE_RSYNC_OK_AFTER} = $params{ok_after} // '';
+    local $ENV{PATH}                = "$bin:$ENV{PATH}";
 
     my $out = `$^X -I'$libdir' -e '$script' '$tmp/src' '$tmp/dest' 2>&1`;
 
@@ -84,6 +91,21 @@ subtest exit_23_is_retried_and_reported => sub {
     like($out, qr/\Q$tmp\E\/src/, "Names the source path");
     like($out, qr/\Q$tmp\E\/dest/, "Names the destination path");
     like($out, qr/simulated failure/, "Includes the captured rsync stderr");
+};
+
+subtest recovered_retry_is_not_silent => sub {
+    # A retry that succeeds must still say what happened. Without the retry this
+    # same event died loudly with rsync's stderr in front of the operator, so
+    # recovering silently would trade a noisy failure for an invisible one --
+    # and a partial transfer is exactly the symptom of the destination-collision
+    # bug this branch exists to fix.
+    my ($out, $count) = run_clone(exit => 23, ok_after => 2, tag => 'recover');
+
+    is($count, 2, "Succeeded on the second attempt");
+    like($out, qr/CLONE_OK/, "clone_dir returned normally after recovering");
+    like($out, qr/on attempt 1 of 3, retrying/, "Warned that an attempt failed and was retried");
+    like($out, qr/exited 23 \(partial transfer\)/, "The warning names the decoded failure");
+    like($out, qr/simulated failure/, "The warning carries the failed attempt's stderr");
 };
 
 subtest non_retryable_exit_fails_immediately => sub {

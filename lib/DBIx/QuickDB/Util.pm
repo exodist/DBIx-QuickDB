@@ -245,7 +245,6 @@ sub _run_captured {
     # UNLINK => 1 so the scratch file cannot leak if we die before the explicit
     # unlink below.
     my ($fh, $file) = File::Temp::tempfile("qdb-copy-err-$$-XXXXXXXX", TMPDIR => 1, UNLINK => 1);
-    close($fh);
 
     open(my $save, '>&', \*STDERR) or die "Could not save STDERR: $!";
 
@@ -254,9 +253,16 @@ sub _run_captured {
     # process with no STDERR at all -- and free fd 2 for the next open()
     # anywhere in the program, which a later child would then inherit as its
     # stderr.
+    #
+    # Both the redirect and the read below go through File::Temp's own handle
+    # rather than reopening the path by name. Reopen-by-name is the symlink race
+    # File::Temp exists to avoid: on a shared, non-sticky temp dir another user
+    # could swap the path for a symlink between creation and reopen and have us
+    # truncate the target. This distribution supports running as root, so the
+    # privilege behind that write is not always low.
     my ($status, $bang);
     my $ok = eval {
-        open(STDERR, '>', $file) or die "Could not redirect STDERR to '$file': $!";
+        open(STDERR, '>&', $fh) or die "Could not redirect STDERR: $!";
 
         system(@cmd);
 
@@ -272,12 +278,14 @@ sub _run_captured {
 
     die $err unless $ok;
 
+    # The dup'd descriptor shares its offset with $fh, so the child's writes
+    # advanced it; rewind before reading.
     my $stderr = '';
-    if (open(my $rh, '<', $file)) {
+    if (seek($fh, 0, 0)) {
         local $/;
-        $stderr = <$rh> // '';
-        close($rh);
+        $stderr = <$fh> // '';
     }
+    close($fh);
     unlink($file);
 
     return ($status, $stderr, $bang);
@@ -323,6 +331,16 @@ sub _clone_dir_rsync {
 
         die _copy_error($RSYNC, $status, $src, $dest, $stderr, $bang)
             if !defined($code) || $code != 23 || $try == $RSYNC_RETRIES;
+
+        # Say so before retrying. If the retry succeeds this warning is the ONLY
+        # record that a partial transfer happened -- and against master, where
+        # there was no retry, the same event always died loudly with rsync's
+        # stderr in front of the operator. Swallowing it here would trade a
+        # noisy failure for a silent one, which is the opposite of the point.
+        my $msg = "$RSYNC exited 23 (partial transfer) copying '$src' -> '$dest'"
+            . " on attempt $try of $RSYNC_RETRIES, retrying";
+        $msg .= "\n=== $RSYNC stderr ===\n$stderr" if length $stderr;
+        warn "$msg\n";
 
         sleep(0.25 * $try);
     }

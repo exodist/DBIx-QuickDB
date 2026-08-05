@@ -964,6 +964,18 @@ No accessors.
 Normally db's are spun up in the system temp dir. This allows you to provide an
 alternate temporary database location.
 
+Each instance gets its own directory here, named
+C<< <user>-<pid>-<random> >>. The username comes from
+C<instance_dir_user()>, which sanitizes and length-caps it. The pid is
+required for correctness: File::Temp derives its random part from C<rand()>, so
+forked or identically-seeded processes would otherwise recycle each other's
+directory names.
+
+Keep this path short. The instance directory has to hold the database's unix
+socket, and C<sun_path> is limited to 107 bytes, so a long C<instance_dir> plus
+the instance name and socket name can exceed it and leave the server unable to
+start.
+
 =item library => $PACKAGE
 
 =item $pkg = $pool->library
@@ -1190,6 +1202,13 @@ subclass.
 =item $pool->vivify_db()
 
 =item $pool->reclaim()
+
+=item $user = $pool->instance_dir_user()
+
+The username prefixed onto each directory created under L</instance_dir>,
+sanitized and length-capped. Exposed so that tests and subclasses can predict
+the directory name instead of rebuilding it from C<$ENV{USER}> and drifting from
+the rules used here.
 
 =back
 

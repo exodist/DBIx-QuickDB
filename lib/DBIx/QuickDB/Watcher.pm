@@ -88,9 +88,15 @@ sub start {
 # owns teardown.
 #
 # The parent's own resolution is the only correct answer, so forward it: the
-# directory Watcher.pm was really loaded from first (pinning the version),
-# followed by the rest of the parent's @INC (so the modules the watcher needs
-# stay reachable under local::lib, perlbrew, etc).
+# directory Watcher.pm was really loaded from first, followed by the rest of the
+# parent's @INC (so the modules the watcher needs stay reachable under
+# local::lib, perlbrew, etc).
+#
+# "First" is as close to a version pin as -I can get, not an absolute one: perl
+# expands -Idir into dir/$version and dir/$archname AHEAD of dir itself when
+# those exist. Reaching a different Watcher.pm through that would take a copy
+# inside an arch or version subdirectory of the loaded-from directory, which is
+# a broken install for a pure-perl module.
 #
 # @INC entries may be coderefs, arrayrefs or objects (@INC hooks); those cannot
 # be expressed as -I and are dropped. If the module itself came from such a hook
