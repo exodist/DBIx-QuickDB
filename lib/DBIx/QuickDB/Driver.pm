@@ -401,8 +401,12 @@ sub start {
     # spawning a new one. A database whose server died can legitimately be
     # started again (stop() then start(), or a bootstrap that cycles the server),
     # and a leftover file would fail the new start instantly for the old
-    # server's crash. Must happen before the watcher exists, so there is no
-    # writer to race.
+    # server's crash. Done before the new watcher exists, so it cannot race the
+    # writer it is about to create. It is not a total ordering: after
+    # stop(no_wait => 1) a PREVIOUS watcher can still be mid-loop and record a
+    # status just after this unlink. That window is one loop tick wide and
+    # no_wait is not used inside this distribution, so it is left alone rather
+    # than papered over with a second unlink whose ordering is no better.
     unlink(DBIx::QuickDB::Watcher->server_exit_status_file($dir));
 
     my $watcher = $self->{+WATCHER} = DBIx::QuickDB::Watcher->new(db => $self, args => \@args);

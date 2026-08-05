@@ -242,9 +242,24 @@ sub _run_captured {
 
     require File::Temp;
 
-    # UNLINK => 1 so the scratch file cannot leak if we die before the explicit
-    # unlink below.
-    my ($fh, $file) = File::Temp::tempfile("qdb-copy-err-$$-XXXXXXXX", TMPDIR => 1, UNLINK => 1);
+    # QDB_TMPDIR is honored here for the same reason as every other temp
+    # creation in this distribution (see build_db and clone): it exists for
+    # hosts where the system temp dir is unusable, and when /tmp is unwritable
+    # File::Spec->tmpdir falls back to the CURRENT DIRECTORY -- which would drop
+    # scratch files into the caller's cwd, or fail a copy that previously needed
+    # no temp file at all.
+    #
+    # UNLINK => 1 is only a backstop for a die between here and the eval below;
+    # every path through the rest of this sub unlinks explicitly. It cannot be
+    # the primary cleanup, because File::Temp retains the handle in its
+    # deferred-unlink registry, so a leak here would hold BOTH the descriptor
+    # and the on-disk file until process exit rather than releasing them at
+    # scope exit the way a plain lexical handle would.
+    my ($fh, $file) = File::Temp::tempfile(
+        "qdb-copy-err-$$-XXXXXXXX",
+        $ENV{QDB_TMPDIR} ? (DIR => $ENV{QDB_TMPDIR}) : (TMPDIR => 1),
+        UNLINK => 1,
+    );
 
     open(my $save, '>&', \*STDERR) or die "Could not save STDERR: $!";
 
@@ -276,8 +291,15 @@ sub _run_captured {
     open(STDERR, '>&', $save) or warn "Could not restore STDERR: $!";
     close($save);
 
-    die $err unless $ok;
-
+    # Drain and clean up BEFORE any rethrow. Letting an exception escape with
+    # $fh merely going out of scope does NOT release it: UNLINK => 1 puts the
+    # handle in File::Temp's deferred-unlink registry, so the descriptor and the
+    # file both survive until process exit. An application that wraps a
+    # multi-gigabyte clone in alarm with a dying handler and retries on timeout
+    # would burn one of each per attempt -- and perl's safe-signal delivery runs
+    # that handler at an op boundary inside the eval above, so it is exactly the
+    # path that would hit this.
+    #
     # The dup'd descriptor shares its offset with $fh, so the child's writes
     # advanced it; rewind before reading.
     my $stderr = '';
@@ -287,6 +309,8 @@ sub _run_captured {
     }
     close($fh);
     unlink($file);
+
+    die $err unless $ok;
 
     return ($status, $stderr, $bang);
 }

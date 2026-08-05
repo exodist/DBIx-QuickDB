@@ -35,13 +35,18 @@ close($srcfh);
 # When FAKE_RSYNC_OK_AFTER is set it succeeds once that many calls have been
 # made, which models a genuinely transient failure that a retry recovers from.
 open(my $fh, '>', "$bin/rsync") or die "Could not write fake rsync: $!";
+# Each call's stderr names its own call number. That matters: with an identical
+# string on every call, an assertion that "the die message carries rsync's
+# stderr" is equally satisfied by the retry WARNING's copy of it, so deleting
+# the stderr from the failure message would not fail any test. Distinct text per
+# call ties each assertion to the component that must have produced it.
 print $fh <<'SH';
 #!/bin/sh
 echo "call" >> "$FAKE_RSYNC_LOG"
-echo "fake rsync: simulated failure" >&2
-if [ -n "$FAKE_RSYNC_OK_AFTER" ]; then
-    calls=$(wc -l < "$FAKE_RSYNC_LOG")
-    if [ "$calls" -ge "$FAKE_RSYNC_OK_AFTER" ]; then exit 0; fi
+calls=$(wc -l < "$FAKE_RSYNC_LOG" | tr -d ' \t')
+echo "fake rsync: simulated failure on call $calls" >&2
+if [ -n "$FAKE_RSYNC_OK_AFTER" ] && [ "$calls" -ge "$FAKE_RSYNC_OK_AFTER" ]; then
+    exit 0
 fi
 exit "$FAKE_RSYNC_EXIT"
 SH
@@ -90,7 +95,10 @@ subtest exit_23_is_retried_and_reported => sub {
     unlike($out, qr/returned 5888/, "Does not report the raw wait status");
     like($out, qr/\Q$tmp\E\/src/, "Names the source path");
     like($out, qr/\Q$tmp\E\/dest/, "Names the destination path");
-    like($out, qr/simulated failure/, "Includes the captured rsync stderr");
+
+    # Specifically the FINAL attempt's stderr, which only the die message can
+    # carry: the retry warnings cover calls 1 and 2 and stop before the last.
+    like($out, qr/simulated failure on call 3/, "The failure message includes the failing attempt's rsync stderr");
 };
 
 subtest recovered_retry_is_not_silent => sub {
@@ -105,7 +113,11 @@ subtest recovered_retry_is_not_silent => sub {
     like($out, qr/CLONE_OK/, "clone_dir returned normally after recovering");
     like($out, qr/on attempt 1 of 3, retrying/, "Warned that an attempt failed and was retried");
     like($out, qr/exited 23 \(partial transfer\)/, "The warning names the decoded failure");
-    like($out, qr/simulated failure/, "The warning carries the failed attempt's stderr");
+
+    # Call 1's text specifically. Call 2 succeeded, and its stderr reaches $out
+    # by the success path's pass-through, so asserting on a call-agnostic string
+    # would pass even with the warning's stderr removed.
+    like($out, qr/simulated failure on call 1/, "The warning carries the FAILED attempt's stderr");
 };
 
 subtest non_retryable_exit_fails_immediately => sub {

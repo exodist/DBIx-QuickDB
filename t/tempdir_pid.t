@@ -48,12 +48,19 @@ for my $file (@files) {
     my @lines = <$fh>;
     close($fh);
 
+    my $in_pod = 0;
+
     for my $idx (0 .. $#lines) {
         my $line = $lines[$idx];
         my $no   = $idx + 1;
 
-        # Only real calls: tempdir(...) / tempfile(...), not prose in the POD or
-        # the word appearing inside a comment.
+        # Only real calls. Documentation is skipped explicitly rather than
+        # incidentally: a POD example such as C<tempdir("foo-XXXX")> is prose,
+        # not a call site, and would otherwise fail the assertion below.
+        if ($line =~ m/^=cut\b/) { $in_pod = 0; next }
+        if ($line =~ m/^=\w+/)   { $in_pod = 1; next }
+        next if $in_pod;
+
         next unless $line =~ m/\b(tempdir|tempfile)\s*\(/;
         next if $line =~ m/^\s*#/;
 
