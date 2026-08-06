@@ -1,5 +1,11 @@
 {{$NEXT}}
 
+    - clone_dir failures now report the decoded exit code, any terminating
+      signal, both paths and the tool's stderr, instead of a raw wait status
+      such as "rsync returned 5888".
+    - clone_dir now retries an rsync exit 23 (partial transfer) twice before
+      giving up, and warns when a retry recovers.
+
 0.000061  2026-08-02 19:49:26-07:00 America/Los_Angeles
 
     - Per-install tests now use real child Perl processes on MSWin32 instead of
