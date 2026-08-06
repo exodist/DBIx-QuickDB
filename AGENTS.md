@@ -84,13 +84,20 @@ failed every CPAN Testers report.
 **Run the two paths one at a time, never concurrently.** Each fans out to
 roughly `-j` × `QDB_INSTALL_JOBS` database servers, so two full suites at once
 is ~128 servers and has OOM'd this machine. On a loaded box, or when anything
-else is running, halve the fan-out and cap the run:
+else is running, cut the fan-out and cap the run:
 
-    systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 \
-        timeout 900 env AUTHOR_TESTING=1 QDB_INSTALL_JOBS=2 prove -Ilib -r t -j8
+    systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0 \
+        timeout 900 env AUTHOR_TESTING=1 QDB_INSTALL_JOBS=2 prove -Ilib -r t -j4
 
 The scope makes a runaway die inside its own cgroup instead of taking the
-machine with it. Expect ~83s instead of ~46s.
+machine with it. Measured peak at `-j8` was 3.9GB across 85 server processes,
+so 12G is generous; `-j4` trades wall time for headroom.
+
+**Only whoever is making the change runs the suite.** Reviewers assume it
+passes — the implementer verifies before handing work over. A reviewer who
+believes a change breaks the suite reports that as a finding rather than
+running it. Review rounds otherwise multiply full suites across agents, which
+is how the machine got OOM'd.
 
 If a run is killed part way, its watchers can be left holding live servers.
 Signal the **watcher** (`kill -TERM <db-quick-watcher pid>`), not the server:
