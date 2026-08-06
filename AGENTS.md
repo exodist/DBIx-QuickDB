@@ -86,12 +86,21 @@ roughly `-j` × `QDB_INSTALL_JOBS` database servers, so two full suites at once
 is ~128 servers and has OOM'd this machine. On a loaded box, or when anything
 else is running, cut the fan-out and cap the run:
 
-    systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0 \
+    systemd-run --user --scope -p MemoryHigh=16G -p MemoryMax=32G \
         timeout 900 env AUTHOR_TESTING=1 QDB_INSTALL_JOBS=2 prove -Ilib -r t -j4
 
-The scope makes a runaway die inside its own cgroup instead of taking the
-machine with it. Measured peak at `-j8` was 3.9GB across 85 server processes,
-so 12G is generous; `-j4` trades wall time for headroom.
+`MemoryHigh` throttles and reclaims; `MemoryMax` is the backstop that makes a
+runaway die inside its own cgroup rather than taking the machine with it. About
+116s at `-j4`, against ~46s at `-j16`.
+
+Do not tighten those numbers without measuring. The suite really does touch
+**16G of cgroup-accounted memory and ~1.8G of swap** at `-j4`: the accounting
+includes page cache and shmem, not just RSS, so process RSS (3.9GB across 85
+servers) badly understates it. A `MemoryMax=12G` with `MemorySwapMax=0` was
+tried and the kernel OOM-killed `mysqld` mid-run -- which presents as a test
+failure until you check `journalctl --user` for `result 'oom-kill'`. A tighter
+hard limit is not a safer one; sequencing the runs is what prevents the
+machine-wide OOM.
 
 **Only whoever is making the change runs the suite.** Reviewers assume it
 passes — the implementer verifies before handing work over. A reviewer who

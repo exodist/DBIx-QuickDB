@@ -324,7 +324,16 @@ for my $case (
         # running destructors.
         my $method = $case->{method};
         $watcher->$method;
-        $watcher->wait;
+
+        # Captured rather than left to leak into the harness, and asserted: a
+        # server this pathological is exactly what the probe exists to report,
+        # so losing the warning is a regression.
+        my $warnings = warnings { $watcher->wait };
+        like(
+            join("\n", @$warnings),
+            qr/still appears to be alive/,
+            "wait() reported the server that outlived its watcher",
+        );
 
         ok(kill(0, $spid), "Server survived, as an invalid signal guarantees");
         ok(!-d $dir, "The watcher removed its disposable data dir anyway");
