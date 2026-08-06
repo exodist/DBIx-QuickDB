@@ -9,23 +9,13 @@ use Cwd qw/abs_path/;
 
 use DBIx::QuickDB::Watcher;
 
-# The watcher re-execs itself and must load the SAME DBIx::QuickDB::Watcher as
-# the process that spawned it. It used to pass a hardcoded, relative '-Ilib',
-# added unconditionally regardless of how the parent had actually resolved the
-# module -- so any process whose CWD happened to contain
-# lib/DBIx/QuickDB/Watcher.pm silently ran a DIFFERENT version of the component
-# that owns teardown. It now forwards the parent's own resolution instead.
+# The re-exec'd watcher must load the same Watcher.pm its parent did. A
+# hardcoded relative '-Ilib' meant any process whose cwd held
+# lib/DBIx/QuickDB/Watcher.pm silently ran a different version.
 
-# Run a child perl in a given directory, with extra env, stderr merged into
-# stdout, and WITHOUT a shell.
-#
-# These used to be backticks of the form `cd '$dir' && VAR='$x' '$^X' ...`.
-# Quoting the interpolations is not enough: a build directory, TMPDIR or $^X
-# containing a single quote closes the quote and the command is mis-parsed --
-# reproduced with a directory named "qu'ote". Forking and using the list form of
-# exec removes /bin/sh from the picture entirely, so no character in any path
-# can change how the command is read, and the chdir becomes a real chdir rather
-# than a shell builtin.
+# Run a child perl in a directory, with extra env and stderr merged into stdout.
+# No shell: list-form exec means a path containing a quote cannot mis-parse the
+# command, which backticks did.
 sub run_perl {
     my (%params) = @_;
 
@@ -77,8 +67,8 @@ subtest no_hardcoded_relative_lib => sub {
 
     my @args = DBIx::QuickDB::Watcher::_watcher_inc_args($root);
 
-    # The regression itself: '-Ilib' must never be synthesized. It may only
-    # appear when the parent genuinely had 'lib' in @INC (covered below).
+    # -Ilib must never be synthesized; it may only appear when the parent
+    # genuinely had it in @INC.
     ok(!(grep { $_ eq '-Ilib' } @args), "No hardcoded relative -Ilib is injected");
 };
 
@@ -88,12 +78,8 @@ subtest relative_entries_are_absolutized => sub {
 
     my @args = DBIx::QuickDB::Watcher::_watcher_inc_args($root);
 
-    # A relative entry must be forwarded, but resolved HERE, where the cwd is
-    # still the one it was meant against. Passing 'lib' through verbatim would
-    # let it resolve against the watcher's cwd instead -- and since both
-    # `prove -Ilib` and `use lib 'lib'` produce relative entries, an application
-    # that chdir'd before starting a database would hand the watcher a different
-    # Watcher.pm. That is the very skew this function exists to prevent.
+    # Resolved here, where the cwd is still the one the entry was meant against.
+    # Forwarded verbatim it would re-resolve against the watcher's cwd.
     my $abs = abs_path('lib');
 
     ok(!(grep { $_ eq '-Ilib' } @args), "The relative entry is not forwarded verbatim");
@@ -109,8 +95,7 @@ subtest non_string_inc_entries_are_dropped => sub {
 
     my @args = DBIx::QuickDB::Watcher::_watcher_inc_args($root);
 
-    # @INC hooks cannot be expressed as -I. Passing one stringified would hand
-    # the child a garbage path like -ICODE(0x...).
+    # Stringifying a hook would hand the child -ICODE(0x...).
     is(
         \@args,
         ["-I$root", '-I/nonexistent-alpha'],
@@ -146,16 +131,12 @@ subtest falls_back_when_no_directory_can_be_derived => sub {
 };
 
 subtest real_process_resolution => sub {
-    # No argument: the real load-time capture, against this process's actual
-    # state. Every arg must be a real -I of a plain string.
+    # No argument: the real load-time capture.
     my @args = DBIx::QuickDB::Watcher::_watcher_inc_args();
 
-    # Assert the PROPERTY, never a particular directory. This ran as
-    # is($args[0], "-I" . abs_path('lib')), which holds only when the module was
-    # loaded from ./lib -- true under the documented `prove -Ilib`, false under
-    # `make test`, where it comes from blib/lib. That made the whole
-    # distribution fail its own release testing and every CPAN Testers run,
-    # while looking fine in development.
+    # The property, never a particular directory: comparing against
+    # abs_path('lib') passes under prove -Ilib and fails under make test, which
+    # loads from blib/lib.
     if (defined $args[0]) {
         my ($dir) = $args[0] =~ m/\A-I(.*)\z/s;
 
@@ -172,25 +153,19 @@ subtest real_process_resolution => sub {
 };
 
 subtest decoy_lib_in_cwd_is_not_loaded => sub {
-    # The subtests above cover _watcher_inc_args itself; this covers the thing
-    # the bug was actually about -- that watch() USES it. Reverting the exec to
-    # a hardcoded '-Ilib' left every subtest above passing.
+    # Covers that watch() USES _watcher_inc_args: reverting the exec to a
+    # hardcoded -Ilib left every subtest above passing.
+    # The decoy is a working copy that marks the filesystem when loaded.
     #
-    # Reproduces the original report: a CWD containing lib/DBIx/QuickDB/Watcher.pm
-    # while the real module is loaded from elsewhere. The decoy is a working copy
-    # that marks the filesystem when loaded, so a false negative cannot masquerade
-    # as a clean teardown.
-    # skip_all, not a bare return: returning from a subtest without asserting
-    # anything leaves it at "1..0", which Test2 reports as a FAILURE, so every
-    # Windows smoker would have failed here.
+    # skip_all, not a bare return: a subtest that asserts nothing lands at
+    # "1..0", which Test2 reports as a failure.
     skip_all "Needs the Unix watcher (no POSIX signals on $^O)" if $^O eq 'MSWin32';
 
     my $real_lib = abs_path('lib');
     my $test_lib = abs_path('t/lib');
 
-    # skip_all rather than skip: Test2's skip ends with "last SKIP", and with no
-    # enclosing SKIP: label inside a subtest sub that throws, which the subtest
-    # catches and reports as a failure.
+    # skip_all, not skip: skip ends in "last SKIP", which throws inside a
+    # subtest sub that has no such label.
     skip_all "Cannot locate lib/ and t/lib from this cwd"
         unless $real_lib && $test_lib && -d $real_lib && -d $test_lib;
 
@@ -231,22 +206,14 @@ subtest decoy_lib_in_cwd_is_not_loaded => sub {
 };
 
 subtest chdir_after_load_does_not_reach_a_decoy => sub {
-    # The harder version, and the one the absolutization above exists for: the
-    # parent loads the real module through a RELATIVE @INC entry (exactly what
-    # `prove -Ilib` and `use lib 'lib'` give you), and only then chdirs somewhere
-    # that has its own lib/DBIx/QuickDB/Watcher.pm. Forwarding 'lib' verbatim
-    # would resolve it against the new cwd and silently run the decoy.
-    # skip_all, not a bare return: returning from a subtest without asserting
-    # anything leaves it at "1..0", which Test2 reports as a FAILURE, so every
-    # Windows smoker would have failed here.
+    # The parent loads through a RELATIVE @INC entry (what prove -Ilib gives)
+    # and only then chdirs somewhere holding its own Watcher.pm. Forwarding
+    # that entry verbatim would resolve it against the new cwd.
     skip_all "Needs the Unix watcher (no POSIX signals on $^O)" if $^O eq 'MSWin32';
 
     my $real_lib = abs_path('lib');
     my $test_lib = abs_path('t/lib');
 
-    # skip_all rather than skip: Test2's skip ends with "last SKIP", and with no
-    # enclosing SKIP: label inside a subtest sub that throws, which the subtest
-    # catches and reports as a failure.
     skip_all "Cannot locate lib/ and t/lib from this cwd"
         unless $real_lib && $test_lib && -d $real_lib && -d $test_lib;
 
@@ -257,8 +224,6 @@ subtest chdir_after_load_does_not_reach_a_decoy => sub {
     my $ddir = "$b/db";
     make_path("$b/lib/DBIx/QuickDB", $ddir);
 
-    # "or skip ..., 2 and return" parsed as "or (skip(...) and return)", and the
-    # return was dead code because skip never returns -- it threw instead.
     skip_all "Cannot symlink (needed to make lib/ reachable relatively)"
         unless symlink($real_lib, "$a/lib") && symlink($test_lib, "$a/tlib");
 

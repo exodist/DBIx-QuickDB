@@ -201,24 +201,22 @@ BEGIN {
     $CP    = can_run('cp');
 }
 
+# clone_dir($src, $dest, %params) -- copy a data dir, dying on failure with the
+# decoded exit status, both paths and the tool's stderr. %params: checksum,
+# verbose. The rsync backend retries a partial transfer and warns when it does.
 sub clone_dir {
     return _clone_dir_rsync(@_) if $RSYNC;
     return _clone_dir_cp(@_)    if $CP;
     return _clone_dir_fcr(@_);
 }
 
-# Turn a raw wait status into something an operator can act on. The old message
-# was "$RSYNC returned 5888" -- the undecoded wait status, with no exit code, no
-# signal, no paths, and no stderr, which had to be decoded by hand and then
-# correlated against unlabelled rsync lines in an interleaved parallel test log.
+# Decode a wait status into an actionable message. $bang is passed in because
+# the filehandle ops between system() and this call would have clobbered $!.
 sub _copy_error {
     my ($cmd, $status, $src, $dest, $stderr, $bang) = @_;
 
     my $msg = "$cmd failed copying '$src' -> '$dest': ";
 
-    # $bang is passed in rather than read from $! here: several filehandle ops
-    # and an unlink run between the system() and this call, any of which would
-    # have overwritten $! and left the reason blank.
     if ($status == -1) {
         $msg .= "could not execute (" . (defined($bang) ? $bang : $!) . ")";
     }
@@ -242,31 +240,19 @@ sub _run_captured {
 
     require File::Temp;
 
-    # QDB_TMPDIR is honored here for the same reason as every other temp
-    # creation in this distribution (see build_db and clone): it exists for
-    # hosts where the system temp dir is unusable, and when /tmp is unwritable
-    # File::Spec->tmpdir falls back to the CURRENT DIRECTORY -- which would drop
-    # scratch files into the caller's cwd, or fail a copy that previously needed
-    # no temp file at all.
-    #
-    # UNLINK => 1 is only a backstop for a die between here and the eval below;
-    # every path through the rest of this sub unlinks explicitly. It cannot be
-    # the primary cleanup, because File::Temp retains the handle in its
-    # deferred-unlink registry, so a leak here would hold BOTH the descriptor
-    # and the on-disk file until process exit rather than releasing them at
-    # scope exit the way a plain lexical handle would.
+    # QDB_TMPDIR because File::Spec->tmpdir falls back to the CURRENT DIRECTORY
+    # when /tmp is unwritable. UNLINK is only a backstop -- File::Temp keeps the
+    # handle registered, so a leak here would hold the fd until process exit;
+    # every path below unlinks explicitly.
     my ($fh, $file) = File::Temp::tempfile(
         "qdb-copy-err-$$-XXXXXXXX",
         $ENV{QDB_TMPDIR} ? (DIR => $ENV{QDB_TMPDIR}) : (TMPDIR => 1),
         UNLINK => 1,
     );
 
-    # Saving fd 2 is BEST EFFORT. A caller that has closed STDERR outright --
-    # a daemonizer closing inherited descriptors, say -- makes this dup fail
-    # with EBADF, and such a caller could copy perfectly well before this
-    # capture existed. Failing an entire multi-gigabyte clone because we could
-    # not set up diagnostics for it would be a plain regression, so fall back to
-    # running uncaptured: no stderr to report, but the copy still happens.
+    # Best effort: a caller that closed STDERR (a daemonizer, say) makes this
+    # dup fail, and it could copy fine before capturing existed. Run uncaptured
+    # rather than failing the copy over diagnostics.
     my $save;
     unless (open($save, '>&', \*STDERR)) {
         close($fh);
@@ -278,26 +264,16 @@ sub _run_captured {
         return ($st, '', $bg);
     }
 
-    # Restore STDERR on EVERY path, including a die from the redirect itself.
-    # Reopening STDERR closes it first, so bailing out mid-way would strand the
-    # process with no STDERR at all -- and free fd 2 for the next open()
-    # anywhere in the program, which a later child would then inherit as its
-    # stderr.
-    #
-    # Both the redirect and the read below go through File::Temp's own handle
-    # rather than reopening the path by name. Reopen-by-name is the symlink race
-    # File::Temp exists to avoid: on a shared, non-sticky temp dir another user
-    # could swap the path for a symlink between creation and reopen and have us
-    # truncate the target. This distribution supports running as root, so the
-    # privilege behind that write is not always low.
+    # Restore STDERR on every path: reopening it closes it first, so bailing out
+    # mid-way would leave the process with no STDERR and free fd 2 for the next
+    # open(). Redirect through File::Temp's handle rather than reopening the
+    # path by name, which is the symlink race File::Temp exists to avoid.
     my ($status, $bang);
     my $ok = eval {
         open(STDERR, '>&', $fh) or die "Could not redirect STDERR: $!";
 
         system(@cmd);
-
-        # Both before anything else can clobber them.
-        ($status, $bang) = ($?, $!);
+        ($status, $bang) = ($?, $!);    # before anything can clobber them
 
         1;
     };
@@ -306,17 +282,9 @@ sub _run_captured {
     open(STDERR, '>&', $save) or warn "Could not restore STDERR: $!";
     close($save);
 
-    # Drain and clean up BEFORE any rethrow. Letting an exception escape with
-    # $fh merely going out of scope does NOT release it: UNLINK => 1 puts the
-    # handle in File::Temp's deferred-unlink registry, so the descriptor and the
-    # file both survive until process exit. An application that wraps a
-    # multi-gigabyte clone in alarm with a dying handler and retries on timeout
-    # would burn one of each per attempt -- and perl's safe-signal delivery runs
-    # that handler at an op boundary inside the eval above, so it is exactly the
-    # path that would hit this.
-    #
-    # The dup'd descriptor shares its offset with $fh, so the child's writes
-    # advanced it; rewind before reading.
+    # Drain and clean up before any rethrow: an escaping exception would leave
+    # $fh registered with File::Temp, holding the fd until process exit. Rewind
+    # first, since the dup shared its offset with the child's writes.
     my $stderr = '';
     if (seek($fh, 0, 0)) {
         local $/;
@@ -330,22 +298,8 @@ sub _run_captured {
     return ($status, $stderr, $bang);
 }
 
-# rsync exit 23 is "partial transfer due to error". Two concurrent rsyncs into
-# one destination produce it: bare --delete means --delete-during on rsync >= 3,
-# so each deletes the other's in-flight .basename.XXXXXX temp files and the
-# stat/rename then fails with ENOENT. The instance-dir collision that caused
-# that is fixed at the source (Pool::fetch_db), so this retry is a net for
-# unrelated transient IO rather than the primary defense.
-#
-# Retrying does NOT pre-clean the destination: rsync -a --delete is idempotent
-# and self-healing, so a second pass both completes the partial transfer and
-# deletes whatever extraneous files the first attempt left behind. Wiping the
-# destination first would force a full recopy of a multi-gigabyte data dir.
-#
-# 23 is not exclusively transient -- a missing source dir also exits 23 -- so a
-# hard failure costs a couple of pointless retries before dying correctly. Exit
-# 24 ("vanished source files") is deliberately NOT retried: it means the source
-# was removed, which retrying cannot fix.
+# Attempts for rsync exit 23, "partial transfer due to error". Exit 24
+# ("vanished source files") is not retried -- the source is gone.
 my $RSYNC_RETRIES = 3;
 
 sub _clone_dir_rsync {
@@ -371,11 +325,8 @@ sub _clone_dir_rsync {
         die _copy_error($RSYNC, $status, $src, $dest, $stderr, $bang)
             if !defined($code) || $code != 23 || $try == $RSYNC_RETRIES;
 
-        # Say so before retrying. If the retry succeeds this warning is the ONLY
-        # record that a partial transfer happened -- and against master, where
-        # there was no retry, the same event always died loudly with rsync's
-        # stderr in front of the operator. Swallowing it here would trade a
-        # noisy failure for a silent one, which is the opposite of the point.
+        # A retry that succeeds leaves this warning as the only record that a
+        # partial transfer happened at all.
         my $msg = "$RSYNC exited 23 (partial transfer) copying '$src' -> '$dest'"
             . " on attempt $try of $RSYNC_RETRIES, retrying";
         $msg .= "\n=== $RSYNC stderr ===\n$stderr" if length $stderr;

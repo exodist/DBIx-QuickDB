@@ -264,27 +264,17 @@ sub add_driver {
     return;
 }
 
-# The user name prefixed onto each instance dir, so a shared instance_dir shows
-# at a glance whose instances are whose.
-#
-# Exposed rather than inlined so tests can predict the directory name by calling
-# this, instead of duplicating the rules here and silently drifting from them.
 sub instance_dir_user {
     my $self = shift;
 
     my $user = $ENV{USER} // $ENV{USERNAME} // 'quickdb';
 
-    # Sanitize: this is interpolated into a File::Temp template, and a '/' in it
-    # would send tempdir looking for a subdir of instance_dir that does not
-    # exist, failing with a confusing error. (Not a traversal risk -- the parent
-    # is pinned by DIR.) Real values that hit this include LDAP/AD-style logins
-    # such as 'jdoe@corp.example.com' and 'DOMAIN\jdoe'.
+    # A '/' would send tempdir looking for a subdir that does not exist. Real
+    # logins that hit this: 'jdoe@corp.example.com', 'DOMAIN\jdoe'.
     $user =~ s/[^\w.-]+/_/g;
     $user = 'quickdb' unless length $user;
 
-    # Capped because the instance dir has to hold a unix socket, and sun_path
-    # maxes out at 107 bytes -- the same budget cache_check truncates its
-    # checksum for. Uncapped, a long login name alone could exhaust it.
+    # The instance dir must hold a unix socket, and sun_path caps at 107 bytes.
     $user = substr($user, 0, 12) if length($user) > 12;
 
     return $user;
@@ -308,23 +298,10 @@ sub fetch_db {
         require File::Temp;
         my $user = $self->instance_dir_user;
 
-        # $$ in the template for the same reason as build_db and clone:
-        # File::Temp draws names from rand(), so forked or identically-seeded
-        # processes (e.g. a suite that calls srand($fixed) in every test
-        # process) walk the same name sequence. mkdir is exclusive, so two
-        # LIVE instances never share a dir -- the hazard is name RECYCLING.
-        # Every process tries the freed name first, and instances are created
-        # and destroyed continuously, so a delete/create race between unrelated
-        # jobs stops being unlikely and becomes routine: two processes rsync
-        # into one path and corrupt the clone. This site was missed when the
-        # other two templates gained their pid.
-        #
-        # Only 6 X's, matching Driver.pm's clone template rather than
-        # build_db's 8. The pid is what makes the name space per-process; the
-        # X's are only margin, and every character here is spent from the same
-        # 107-byte unix socket path budget that cache_check truncates its
-        # checksum for (see the note there). A pid costs up to 8 characters, so
-        # the rest of the name is kept as tight as it can be.
+        # $$ because File::Temp draws names from rand(): identically-seeded
+        # processes walk the same sequence and recycle freed names, and two of
+        # them copying into one dir corrupts the clone. Only 6 X's -- the pid
+        # does the work, and the name competes for the 107-byte socket budget.
         $add_args{dir} = File::Temp::tempdir("$user-$$-XXXXXX", CLEANUP => 0, DIR => $dir);
     }
 

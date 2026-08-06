@@ -5,19 +5,12 @@ use Test2::V0;
 use POSIX qw/:sys_wait_h/;
 use File::Temp qw/tempdir/;
 
-# Without this, "sleep 0.05" below is CORE::sleep(0) and each 100-iteration poll
-# budget collapses from 5 seconds to about 5 milliseconds -- which is enough
-# unloaded but flakes under the suite's own -j16 load.
+# Without this "sleep 0.05" is CORE::sleep(0), collapsing the poll budgets below
+# from 5 seconds to 5 milliseconds and flaking under -j16.
 use Time::HiRes qw/sleep/;
 
-# Everything here is POSIX process semantics: zombies, ECHILD, SIGCHLD auto-reap,
-# and a terminating signal encoded in the low 7 bits of the wait status. On
-# MSWin32 perl sets $? as (exitcode & 0xff) << 8, so those bits are always zero
-# and "$status & 127 == 9" can never hold. The watcher itself is never built
-# there either -- SQLite and DuckDB are the usable drivers on Windows and both
-# make start/stop no-ops -- so there is nothing for this file to cover. Matches
-# the guards in t/watcher_owner_death.t, t/watcher_fast_kill.t, t/fast_destroy.t,
-# t/clone_cleanup.t and t/stop_socket_cleanup.t.
+# POSIX process semantics throughout: zombies, ECHILD, and a signal in the low 7
+# bits of the wait status. MSWin32 has none of it, and never builds a watcher.
 skip_all "POSIX wait-status and zombie semantics do not exist on $^O"
     if $^O eq 'MSWin32';
 
@@ -27,22 +20,15 @@ use lib "$Bin/lib";
 use DBIx::QuickDB::Watcher;
 use QDB::FakeDriver;
 
-# The watcher's server is its own child and nothing else reaps it, so a server
-# that dies on its own used to linger as a zombie for the life of the watcher.
-# kill(0) succeeds on a zombie, so the owning process could not tell a crashed
-# server from a slow one: start() reported "server process is alive (pid N)" for
-# a server that had already aborted, and waited out the entire start timeout
-# instead of failing in the ~100ms the server took to die.
-#
-# The watcher now reaps the server and records its wait status in the instance
-# dir, which is the only channel available -- the owner is not the server's
-# parent, so it cannot waitpid.
+# The watcher's server is its own child and nothing else reaped it, so a crashed
+# server lingered as a zombie -- and kill(0) succeeds on a zombie, so start()
+# called it alive and waited out the whole timeout. The watcher now reaps it and
+# records the wait status where the owner, which cannot waitpid, can read it.
 
 my $dir = tempdir(CLEANUP => 1);
 
-# Read the recorded wait status. Returns -1 rather than dying when the file is
-# absent, so a poll budget exhausted on a loaded host fails the assertion that
-# follows instead of aborting the whole file with "Dubious".
+# Returns -1 rather than dying, so an exhausted poll budget fails one assertion
+# instead of aborting the file.
 sub read_status {
     my ($file) = @_;
 
@@ -96,11 +82,8 @@ subtest reap_records_status => sub {
     is($status >> 8, 42, "Recorded the child's exit value");
     is($status & 127, 0, "No terminating signal recorded");
 
-    # A second call cannot reap again (waitpid now returns -1), so it reports
-    # not-collected -- only a real reap counts, per the SIGCHLD-ignore hazard
-    # covered below. This is harmless because the watch loop latches the first
-    # true result and stops calling. It must stay quiet and leave the recorded
-    # status alone.
+    # A second call cannot reap again, so it reports not-collected. Harmless:
+    # the watch loop latches the first true result and stops calling.
     ok(!DBIx::QuickDB::Watcher->_reap_server($pid, $sdir), "Re-reap reports not-collected and does not die");
     ok(-f $file, "Re-reap left the recorded status in place");
 };
@@ -146,12 +129,8 @@ subtest missing_child_is_not_reported_collected => sub {
     my $sdir = tempdir(CLEANUP => 1);
     my $file = DBIx::QuickDB::Watcher->server_exit_status_file($sdir);
 
-    # A pid that is not our child: waitpid returns -1. That does NOT prove the
-    # server is dead -- an inherited SIGCHLD disposition of IGNORE makes the
-    # kernel auto-reap the server behind the watcher's back, and this is the
-    # result the watcher then sees. Reporting it collected would make teardown
-    # skip the kill and orphan a LIVE server holding the data dir, so only a
-    # real reap counts.
+    # waitpid returning -1 does not prove the server is dead. Claiming collected
+    # would make teardown skip the kill and orphan a live server.
     ok(!DBIx::QuickDB::Watcher->_reap_server($$, $sdir), "Non-child pid is NOT reported collected");
     ok(!-f $file, "No status invented for a pid whose status we cannot read");
 };
@@ -160,15 +139,9 @@ subtest sigchld_ignore_auto_reap => sub {
     my $sdir = tempdir(CLEANUP => 1);
     my $file = DBIx::QuickDB::Watcher->server_exit_status_file($sdir);
 
-    # The inherited-SIG_IGN case: with SIGCHLD ignored the kernel reaps the
-    # child itself. Note it does NOT make waitpid return -1 for a LIVE child --
-    # that still returns 0. -1 appears only once the child has died and been
-    # auto-reaped, at which point its status is gone for good.
-    #
-    # So this is the one route by which a server can vanish without
-    # _reap_server ever seeing a real reap. It must report not-collected, so
-    # teardown still takes its normal kill path rather than assuming the job is
-    # done, and it must not invent a status it never read.
+    # With SIGCHLD ignored the kernel reaps the child, and waitpid then returns
+    # -1 with the status gone. The one route by which a server can vanish
+    # without _reap_server seeing a real reap.
     my $pid;
     {
         local $SIG{CHLD} = 'IGNORE';
@@ -216,13 +189,9 @@ subtest reap_survives_unwritable_dir => sub {
     ok($reaped, "Reaped even though the status file could not be written");
 };
 
-# ---------------------------------------------------------------------------
-# Integration. Everything above tests _reap_server in isolation, which proves
-# the helper works but NOT that anything calls it. Removing the _reap_server
-# call from the watch loop entirely used to leave the whole suite passing, so
-# these drive a REAL watcher and a REAL Driver::start against a server whose
-# behavior the test dictates (QDB::FakeDriver, no database binaries needed).
-# ---------------------------------------------------------------------------
+# Integration: the subtests above prove _reap_server works, not that anything
+# calls it -- deleting the call left the whole suite green. These drive a real
+# watcher and a real Driver::start via QDB::FakeDriver.
 
 subtest watch_loop_records_status_and_start_fails_fast => sub {
     my $dir = tempdir(CLEANUP => 1);
@@ -243,9 +212,8 @@ subtest watch_loop_records_status_and_start_fails_fast => sub {
 
     ok(!$ok, "start() failed for a server that exited during startup");
 
-    # The timeout is 30s and the server dies in milliseconds. Anything near the
-    # timeout means the loop is not reaping and start() is falling back to
-    # waiting the whole thing out -- which is exactly the bug.
+    # Timeout is 30s and the server dies in milliseconds; anything near it means
+    # the loop is not reaping.
     ok($took < 10, "Failed fast (${\ sprintf('%.2f', $took)}s) rather than waiting out the 30s timeout");
 
     like($err, qr/exited during startup/, "Reported a startup exit, not a timeout");
@@ -273,14 +241,9 @@ subtest watch_loop_records_a_signalled_server => sub {
 };
 
 subtest watcher_owns_child_reaping_regardless_of_the_caller => sub {
-    # watch() takes SIGCHLD back to DEFAULT before spawning, so the server is
-    # forked by a process that will reap it rather than one whose inherited
-    # disposition lets the kernel collect it first. Deleting that one line left
-    # the entire suite green, so this pins it.
-    #
-    # The check reads the disposition the SERVER was handed, which is the
-    # watcher's at fork time. That needs a /bin/sh server: perl resets SIGCHLD
-    # at interpreter startup and so could never report what it inherited.
+    # Pins watch()'s SIGCHLD reset, whose deletion left the suite green. Reads
+    # the disposition the server was handed, which is the watcher's at fork
+    # time; needs a /bin/sh server because perl resets SIGCHLD at startup.
     # Linux specifically, not merely "a readable /proc/self/status": other
     # procfs implementations (FreeBSD, NetBSD, Solaris) expose that path in a
     # different format with no SigIgn: line, where the grep below would write an
@@ -292,11 +255,14 @@ subtest watcher_owns_child_reaping_regardless_of_the_caller => sub {
     my $out  = "$dir/siginfo";
 
     local $ENV{QDB_START_TIMEOUT} = 5;
+    local $ENV{QDB_SIGINFO}       = $out;
     local $SIG{CHLD} = 'IGNORE';    # the hostile disposition to inherit
 
     my $db = QDB::FakeDriver->new(
         dir          => $dir,
-        shell_script => "grep ^SigIgn: /proc/self/status > '$out'; exit 0",
+        # Path via the environment, never interpolated into the program text: a
+        # TMPDIR containing a quote would otherwise corrupt the shell program.
+        shell_script => 'grep ^SigIgn: /proc/self/status > "$QDB_SIGINFO"; exit 0',
         cleanup      => 0,
         autostart    => 0,
     );

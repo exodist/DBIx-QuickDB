@@ -231,13 +231,8 @@ sub clone {
     if (my $log = $clone->error_log) { unlink($log) if -f $log }
     unlink($_) for glob("$new_dir/cmd-log-*");
 
-    # Likewise the recorded server exit status, which clone_dir copies along
-    # with everything else in the instance dir. Belt and braces rather than the
-    # load-bearing guard: start() scrubs this file unconditionally before it
-    # spawns a watcher, so a clone cannot in fact be failed by its template's
-    # recorded crash. What this adds is that a freshly made clone never carries
-    # a stale record of a death that was not its own -- including a clone that
-    # is never started and only ever inspected on disk.
+    # Defensive hygiene, not the load-bearing guard: start() scrubs this too. It
+    # keeps a clone that is never started from carrying its template's crash.
     unlink(DBIx::QuickDB::Watcher->server_exit_status_file($new_dir));
 
     $clone->write_config();
@@ -360,10 +355,7 @@ sub connect {
     return $dbh;
 }
 
-# Read (and decode) the wait status the watcher recorded when it reaped the
-# server. Returns undef while the server is still running. The file is the only
-# channel available: this process is not the server's parent, so it cannot
-# waitpid, and kill(0) cannot distinguish a live server from a zombie.
+# Decoded wait status the watcher recorded, or undef while the server runs.
 sub _server_exit_status {
     my $self = shift;
 
@@ -400,16 +392,8 @@ sub start {
 
     return if $self->{+WATCHER} || -S $socket;
 
-    # Clear any status recorded by a PREVIOUS server for this instance before
-    # spawning a new one. A database whose server died can legitimately be
-    # started again (stop() then start(), or a bootstrap that cycles the server),
-    # and a leftover file would fail the new start instantly for the old
-    # server's crash. Done before the new watcher exists, so it cannot race the
-    # writer it is about to create. It is not a total ordering: after
-    # stop(no_wait => 1) a PREVIOUS watcher can still be mid-loop and record a
-    # status just after this unlink. That window is one loop tick wide and
-    # no_wait is not used inside this distribution, so it is left alone rather
-    # than papered over with a second unlink whose ordering is no better.
+    # Drop a previous server's recorded crash, or a legitimate restart would
+    # fail instantly for it. Before the watcher exists, so nothing is writing.
     unlink(DBIx::QuickDB::Watcher->server_exit_status_file($dir));
 
     my $watcher = $self->{+WATCHER} = DBIx::QuickDB::Watcher->new(db => $self, args => \@args);
@@ -422,12 +406,9 @@ sub start {
     until (-S $socket) {
         my $waited = time - $start;
 
-        # The watcher reaps the server and leaves its wait status here. Fail as
-        # soon as that appears instead of waiting out the whole timeout: a server
-        # that aborts during startup (bad config, a corrupt data dir, a port or
-        # socket clash) is dead in milliseconds, and there is nothing left to
-        # wait for. Re-check the socket first so a server that came up and then
-        # exited is still reported as started rather than as a startup failure.
+        # A server that aborts during startup is dead in milliseconds; there is
+        # nothing left to wait for. Re-check the socket first so one that came
+        # up and then exited still counts as started.
         if (my $status = $self->_server_exit_status) {
             last if -S $socket;
 
@@ -451,9 +432,8 @@ sub start {
             # template history -- the real failure is in the launch log. Also
             # report whether the server pid is still alive: "not running" points
             # at a launch/early-exit failure, "alive" at a slow or hung startup.
-            # Consult the watcher's recorded status, not kill(0): kill(0)
-            # succeeds on a ZOMBIE, so a server that had already aborted was
-            # reported as "alive" and a crash was mislabelled a slow start.
+            # Recorded status before kill(0), which succeeds on a zombie and so
+            # mislabelled a crashed server as a slow start.
             my $spid   = $watcher->server_pid;
             my $status = $self->_server_exit_status;
             my $alive

@@ -11,36 +11,18 @@ use DBIx::QuickDB::Util::HashBase qw{
     <shell_script
 };
 
-# A driver with no database behind it, used to drive the REAL watcher and the
-# REAL Driver::start against a server whose behavior the test dictates.
-#
-# The point is coverage of the wiring rather than of any database: the unit
-# tests around _reap_server prove the helper works, but only an actual watch
-# loop proves the loop calls it, records the status where start() looks, and
-# that start() acts on it. Removing the _reap_server call from the loop used to
-# leave the whole suite passing.
-#
-# The "server" is a bare perl process, so this needs no database binaries and
-# runs everywhere the watcher itself does.
-
 sub viable { (1, undef) }
 
+# Never created, so only the server exiting can end start()'s wait.
 sub socket {
     my $self = shift;
-    # Deliberately never created: start() polls for this, so a server that
-    # exits is the only thing that can end the wait.
     return $self->{+DIR} . "/fake.sock";
 }
 
 sub start_command {
     my $self = shift;
 
-    # A /bin/sh server rather than a perl one. That matters for exactly one
-    # test: perl resets SIGCHLD to its default at interpreter startup, so a perl
-    # server can never report the disposition the watcher handed it, while sh
-    # passes it straight through.
     return ('/bin/sh', '-c', $self->{+SHELL_SCRIPT}) if defined $self->{+SHELL_SCRIPT};
-
     return ($^X, '-e', $self->{+START_SCRIPT}) if defined $self->{+START_SCRIPT};
 
     my $code    = $self->{+EXIT_CODE}   // 0;
@@ -56,3 +38,50 @@ sub connect_string { 'dbi:FakeDriver:' }
 sub shell_command { ($^X, '-e', 'exit 0') }
 
 1;
+
+__END__
+
+=head1 NAME
+
+QDB::FakeDriver - Driver with no database, for testing the watcher itself.
+
+=head1 DESCRIPTION
+
+Drives the real watcher and the real L<DBIx::QuickDB::Driver/start> against a
+"server" whose behavior the test dictates. Needs no database binaries, so it
+runs anywhere the watcher does.
+
+Use it to cover the wiring rather than a database. Unit tests around the
+watcher's helpers prove those helpers work; only a real watch loop proves the
+loop calls them and that C<start> acts on the result.
+
+=head1 SYNOPSIS
+
+    my $db = QDB::FakeDriver->new(dir => $dir, exit_code => 7, autostart => 0);
+    eval { $db->start };    # fails fast with "exit value 7"
+
+=head1 ATTRIBUTES
+
+All are optional; without any of them the server exits 0 immediately.
+
+=over 4
+
+=item exit_code => $int
+
+=item run_seconds => $int
+
+Server sleeps this long, then exits with C<exit_code>.
+
+=item start_script => $perl_code
+
+Run the given code as the server via C<$^X -e> instead.
+
+=item shell_script => $sh_code
+
+Run the given code as the server via C</bin/sh -c> instead. Needed only when the
+server must report the signal disposition it inherited: perl resets SIGCHLD at
+interpreter startup, so a perl server cannot, while F<sh> passes it through.
+
+=back
+
+=cut

@@ -1,5 +1,32 @@
 # DBIx-QuickDB developer/agent notes
 
+## Comments and documentation
+
+Comments are for what the code cannot say. Most code needs none.
+
+- **Only if it adds value.** Delete anything that restates the code
+  (`# return 1`), and anything already said elsewhere. A comment that
+  only paraphrases the line under it is noise.
+- **As brief as the point allows.** `# Do X because Z breaks without X`
+  is usually the whole comment. Prefer one line; two or three when the
+  reason genuinely needs them. If a comment wants to be a paragraph,
+  that is the signal to cut it or move it to POD.
+- **Write the reason, not the story.** Why the code is this way, not
+  the investigation that led there. That belongs in the commit
+  message, which is where someone looks when they want the history.
+- **No comment may reference another comment.** Each one stands alone.
+  Nothing like "for the same reason as above" or "see the note below" —
+  they are read with code between them, not as one essay.
+- **`Agent Note:` prefix** for context aimed at a future agent rather
+  than a human reader. Still brief.
+
+Prefer POD on the sub over a comment block whenever you are explaining
+what something is *for*. POD covers what it does, how to call it, and
+its inputs and outputs. Keep implementation detail out of it, except
+brief notes where a caller would be surprised — side effects
+especially. Implementation reasoning stays in a short comment inside
+the sub.
+
 ## Decision discussion mode
 
 Any time one or more decisions are needed from the user — deferred

@@ -7,21 +7,15 @@ use File::Temp qw/tempdir/;
 use File::Path qw/make_path/;
 use Cwd qw/abs_path/;
 
-# clone_dir's rsync path used to die with "rsync returned 5888" -- the raw wait
-# status, with no exit code, no signal, no paths and no stderr -- and never
-# retried. Exit 23 ("partial transfer due to error") is what two concurrent
-# rsyncs into one destination produce, so it is now retried a bounded number of
-# times, and every failure reports something an operator can act on.
+# clone_dir used to die with a raw wait status and never retry. Exit 23 is what
+# two concurrent rsyncs into one destination produce.
 #
-# Util.pm resolves rsync via can_run() in a BEGIN block, so the only way to
-# substitute a fake one is to put it on $PATH in a CHILD process that has not
-# yet loaded the module.
+# Util.pm resolves rsync via can_run() at BEGIN, so a fake one can only be
+# substituted on $PATH in a child that has not yet loaded the module.
 
 plan skip_all => "Requires a POSIX shell for the fake rsync" if $^O eq 'MSWin32';
 
-# By contents, not by the name 'lib': a bare -d 'lib' also matches t/lib when the
-# cwd is t/, and the child would then be handed a -I with no DBIx::QuickDB::Util
-# in it.
+# By contents, not by name: a bare -d 'lib' also matches t/lib from cwd t/.
 my ($libdir) = map { abs_path($_) } grep { -f "$_/DBIx/QuickDB/Util.pm" } qw{lib ../lib};
 plan skip_all => "Cannot locate the distribution's lib/ directory" unless $libdir && -d $libdir;
 
@@ -39,11 +33,8 @@ close($srcfh);
 # When FAKE_RSYNC_OK_AFTER is set it succeeds once that many calls have been
 # made, which models a genuinely transient failure that a retry recovers from.
 open(my $fh, '>', "$bin/rsync") or die "Could not write fake rsync: $!";
-# Each call's stderr names its own call number. That matters: with an identical
-# string on every call, an assertion that "the die message carries rsync's
-# stderr" is equally satisfied by the retry WARNING's copy of it, so deleting
-# the stderr from the failure message would not fail any test. Distinct text per
-# call ties each assertion to the component that must have produced it.
+# Each call's stderr names its own call number, so an assertion about the die
+# message cannot be satisfied by the retry warning's copy of it.
 print $fh <<'SH';
 #!/bin/sh
 echo "call" >> "$FAKE_RSYNC_LOG"
@@ -57,11 +48,9 @@ SH
 close($fh);
 chmod(0755, "$bin/rsync") or die "Could not chmod fake rsync: $!";
 
-# The whole file depends on running a script out of the temp dir, which a TMPDIR
-# mounted noexec forbids -- a common hardening setting, and common for a
-# container's --tmpfs /tmp. The mode bits still say executable there, so -x is no
-# help; only trying it tells us. Skip rather than report the resulting
-# "could not execute (Permission denied)" as though the retry logic were broken.
+# A noexec TMPDIR forbids running the stub, and the mode bits still say
+# executable, so only trying it tells us. Skip rather than report the resulting
+# "Permission denied" as though the retry logic were broken.
 {
     local $ENV{FAKE_RSYNC_LOG}  = "$tmp/probe-log";
     local $ENV{FAKE_RSYNC_EXIT} = 0;
@@ -70,21 +59,15 @@ chmod(0755, "$bin/rsync") or die "Could not chmod fake rsync: $!";
     die "Could not fork: $!" unless defined $pid;
 
     unless ($pid) {
-        # Quiet: the probe is allowed to fail, and both the stub's own stderr
-        # and perl's "Can't exec" warning would otherwise land in the TAP
-        # stream ahead of the skip.
+        # Quiet: the probe may fail, and its noise would land in the TAP stream.
         open(STDOUT, '>', '/dev/null');
         open(STDERR, '>', '/dev/null');
         no warnings 'exec';
 
-        # The BLOCK form, so this never reaches /bin/sh. A single-argument exec
-        # of a string containing a shell metacharacter -- which $bin does
-        # whenever TMPDIR holds a space or a quote -- makes perl run it through
-        # the shell, the probe then fails for that reason rather than noexec,
-        # and the whole file is skipped with an explanation that is simply
-        # false. A green run with this file's guards silently disabled is worse
-        # than a failure, and it would have reintroduced in the deciding step
-        # the very shell this test stopped using everywhere else.
+        # BLOCK form so this never reaches /bin/sh: perl routes a single-argument
+        # exec through the shell when the string holds a metacharacter, which
+        # $bin does whenever TMPDIR has a space, and the file would then skip
+        # itself for a reason that is false.
         exec {"$bin/rsync"} "$bin/rsync";
         POSIX::_exit(127);
     }
@@ -94,14 +77,9 @@ chmod(0755, "$bin/rsync") or die "Could not chmod fake rsync: $!";
     plan skip_all => "Cannot execute a script from the temp dir (noexec TMPDIR?)" if $?;
 }
 
-# Run a child perl with its stderr merged into stdout, and WITHOUT a shell.
-#
-# These used to be backticks with the paths interpolated into single-quoted
-# shell words. Quoting is not enough: a build directory, TMPDIR or $^X
-# containing a single quote closes the quote and the command is mis-parsed --
-# reproduced with a directory named "qu'ote". The list form of exec never
-# involves /bin/sh at all, so no character in any path can change how the
-# command is read.
+# Run a child perl with stderr merged into stdout. No shell: list-form exec
+# means a path containing a quote cannot mis-parse the command, which backticks
+# did even with every interpolation quoted.
 sub run_perl {
     my (@args) = @_;
 
@@ -149,10 +127,8 @@ sub run_clone {
 }
 
 subtest exit_23_is_retried_and_reported => sub {
-    # One run covers both the retry count and the message: driving the full
-    # 3-attempt path costs a child perl plus the backoff sleeps, and this suite
-    # is already CPU-saturated at -j16 -- spending that twice measurably
-    # increased contention elsewhere.
+    # One run covers count and message: the full 3-attempt path costs a child
+    # perl plus backoff sleeps, and this suite is CPU-saturated at -j16.
     my ($out, $count) = run_clone(exit => 23, tag => 'e23');
 
     is($count, 3, "Exit 23 was retried up to the bounded limit (3 attempts total)");
@@ -163,17 +139,13 @@ subtest exit_23_is_retried_and_reported => sub {
     like($out, qr/\Q$tmp\E\/src/, "Names the source path");
     like($out, qr/\Q$tmp\E\/dest/, "Names the destination path");
 
-    # Specifically the FINAL attempt's stderr, which only the die message can
-    # carry: the retry warnings cover calls 1 and 2 and stop before the last.
+    # The FINAL attempt's stderr, which only the die message can carry.
     like($out, qr/simulated failure on call 3/, "The failure message includes the failing attempt's rsync stderr");
 };
 
 subtest recovered_retry_is_not_silent => sub {
-    # A retry that succeeds must still say what happened. Without the retry this
-    # same event died loudly with rsync's stderr in front of the operator, so
-    # recovering silently would trade a noisy failure for an invisible one --
-    # and a partial transfer is exactly the symptom of the destination-collision
-    # bug this branch exists to fix.
+    # Without the retry this event died loudly; recovering silently would trade
+    # a noisy failure for an invisible one.
     my ($out, $count) = run_clone(exit => 23, ok_after => 2, tag => 'recover');
 
     is($count, 2, "Succeeded on the second attempt");
@@ -181,18 +153,15 @@ subtest recovered_retry_is_not_silent => sub {
     like($out, qr/on attempt 1 of 3, retrying/, "Warned that an attempt failed and was retried");
     like($out, qr/exited 23 \(partial transfer\)/, "The warning names the decoded failure");
 
-    # Call 1's text specifically. Call 2 succeeded, and its stderr reaches $out
-    # by the success path's pass-through, so asserting on a call-agnostic string
-    # would pass even with the warning's stderr removed.
+    # Call 1 specifically: call 2 succeeded and its stderr reaches $out by the
+    # success path, so a call-agnostic match would pass without the warning.
     like($out, qr/simulated failure on call 1/, "The warning carries the FAILED attempt's stderr");
 };
 
 subtest closed_stderr_still_copies => sub {
-    # Capturing stderr must never cost the copy itself. A caller that has CLOSED
-    # STDERR outright -- a daemonizer closing inherited descriptors -- makes the
-    # save-dup of fd 2 fail with EBADF, and such a caller copied perfectly well
-    # before any of this capture existed. Uses the real rsync deliberately: this
-    # is about the capture plumbing, not the retry logic.
+    # A caller that closed STDERR makes the save-dup of fd 2 fail, and it could
+    # copy fine before capturing existed. Real rsync: this is the capture
+    # plumbing, not the retry logic.
     my $dest = "$tmp/dest-closed";
 
     my $script = 'require DBIx::QuickDB::Util; close(STDERR);'

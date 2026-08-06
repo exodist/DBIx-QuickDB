@@ -12,18 +12,9 @@ use Time::HiRes qw/sleep time/;
 use Scalar::Util qw/weaken/;
 use File::Path qw/remove_tree/;
 
-# The directory this module was actually loaded from, resolved NOW rather than
-# when a watcher is spawned.
-#
-# %INC is populated before this runs, and its value can be RELATIVE: both
-# `prove -Ilib` (this distribution's own test command) and `use lib 'lib'`
-# produce relative @INC entries, so $INC{...} comes back as
-# 'lib/DBIx/QuickDB/Watcher.pm'. Resolving that later, at spawn time, would
-# resolve it against whatever the process's cwd had become -- and an
-# application is free to chdir between loading this module and starting a
-# database. The watcher would then be handed whichever Watcher.pm happened to
-# live under the new cwd, which is precisely the silent version skew in the
-# teardown component that forwarding @INC exists to prevent.
+# Resolved at load time, not at spawn time: $INC{} can be relative, and an
+# application may chdir before starting a database, which would resolve it
+# against the wrong directory and hand the watcher a different Watcher.pm.
 my $LOADED_FROM = do {
     my $file = $INC{'DBIx/QuickDB/Watcher.pm'};
 
@@ -104,58 +95,25 @@ sub start {
     POSIX::_exit(0);
 }
 
-# -I args for the re-exec'd watcher.
+# -I args for the re-exec'd watcher: the directory this module was loaded from,
+# then the rest of @INC. The watcher must load the same Watcher.pm its parent
+# did, so the parent's own resolution is forwarded rather than guessed.
 #
-# This used to be a hardcoded '-Ilib', added unconditionally regardless of how
-# the parent had actually resolved the module. '-Ilib' is relative to the CWD,
-# so any process whose CWD happened to contain lib/DBIx/QuickDB/Watcher.pm ran a
-# DIFFERENT version of the watcher than the process that spawned it -- observed
-# with a checkout carrying an older copy in ./lib while a newer release was
-# installed and loaded from site_perl. Silent version skew in the component that
-# owns teardown.
+# -I rather than PERL5LIB, which the MySQLCom and MariaDB drivers deliberately
+# blank so vendor scripts cannot reach application modules.
 #
-# The parent's own resolution is the only correct answer, so forward it: the
-# directory Watcher.pm was really loaded from first, followed by the rest of the
-# parent's @INC (so the modules the watcher needs stay reachable under
-# local::lib, perlbrew, etc).
-#
-# "First" is as close to a version pin as -I can get, not an absolute one: perl
-# expands -Idir into dir/$version and dir/$archname AHEAD of dir itself when
-# those exist. Reaching a different Watcher.pm through that would take a copy
-# inside an arch or version subdirectory of the loaded-from directory, which is
-# a broken install for a pure-perl module.
-#
-# @INC entries may be coderefs, arrayrefs or objects (@INC hooks); those cannot
-# be expressed as -I and are dropped. If the module itself came from such a hook
-# there is no directory to derive, and the filtered @INC is all we can offer.
-#
-# -I rather than PERL5LIB: higher precedence, explicit, and this distribution
-# deliberately BLANKS PERL5LIB elsewhere (see the MySQLCom and MariaDB drivers)
-# so vendor scripts cannot load application modules.
+# $root is only passed by tests; it defaults to the load-time capture.
 sub _watcher_inc_args {
-    # $LOADED_FROM was resolved at load time (see its definition): resolving it
-    # here instead would resolve a relative %INC value against whatever the cwd
-    # has since become, which is the whole hazard. Passing a root explicitly is
-    # for tests, which cannot otherwise reach a value fixed at load time.
     my ($root) = @_ ? @_ : ($LOADED_FROM);
 
     my @dirs;
     push @dirs => $root if defined $root;
 
+    # @INC hooks (refs) cannot be expressed as -I.
     push @dirs => grep { !ref($_) && defined($_) && length($_) } @INC;
 
-    # The remaining entries are resolved here, best effort. A relative one is
-    # ambiguous by nature -- perl resolved it against the cwd in force when the
-    # module that needed it was required, which is not knowable now -- but the
-    # current cwd is a better guess than handing the watcher a relative path to
-    # re-resolve in a process whose cwd it does not control. Getting one of
-    # these wrong costs the watcher a module it cannot find, which fails
-    # loudly; getting $LOADED_FROM wrong is silent, which is why that one is
-    # pinned at load time rather than guessed here.
-    #
-    # An entry that does not resolve (abs_path returns undef for a nonexistent
-    # path) is forwarded as it stands: there is nothing better to say about it,
-    # and dropping it could remove a directory that appears later.
+    # Absolutize: a relative entry would otherwise re-resolve against the
+    # watcher's cwd. Entries that do not resolve are passed through as-is.
     my (@out, %seen);
     for my $dir (@dirs) {
         my $abs = abs_path($dir);
@@ -180,31 +138,9 @@ sub watch {
     local $SIG{USR1} = sub { $kill = 'FAST_TERM' };
     local $SIG{HUP} = sub { $hup = 1 };
 
-    # Take ownership of child reaping before spawning the server. This process
-    # inherited the application's SIGCHLD disposition across the double fork,
-    # and a disposition of IGNORE makes the KERNEL reap the server the moment it
-    # exits -- behind our back and before _reap_server can ever see it. The
-    # consequences are not subtle: no exit status is recorded, so start() cannot
-    # fail fast and burns the whole QDB_START_TIMEOUT reporting only "not
-    # running"; and the watch loop never latches already_reaped, so teardown
-    # still takes the kill path against a pid that no longer exists (and which
-    # the OS is free to have recycled).
-    #
-    # What this protects is specifically the PRE-EXEC window: spawn() forks the
-    # server a few statements above the exec, and until that exec this process
-    # is still carrying whatever disposition it inherited. A server that dies in
-    # that window -- an exec failure in run_command's child, say, which exits
-    # almost immediately -- would be auto-reaped and lost.
-    #
-    # It is deliberately not relied on afterwards: perl resets SIGCHLD to its
-    # default at interpreter startup, so the re-exec'd _do_watch would have a
-    # sane disposition regardless (measured; SIGUSR1, by contrast, really is
-    # preserved across exec, which is why the block/unblock dance elsewhere in
-    # this file is needed and this is not). Correctness should not rest on that
-    # detail of perl's startup, hence setting it explicitly here.
-    #
-    # DEFAULT rather than a handler: this process must reap the server itself,
-    # in _reap_server and in the teardown kill paths.
+    # Own child reaping before spawning. An inherited SIGCHLD of IGNORE makes
+    # the kernel reap the server first, losing its exit status. Protects the
+    # window between spawn() and the exec below.
     local $SIG{CHLD} = 'DEFAULT';
 
     my $start_pid = $$;
@@ -302,22 +238,10 @@ sub _do_watch {
 
         sleep 0.1;
 
-        # Reap the server. It is our child (exec preserved the relationship),
-        # and nothing else reaps it, so a server that dies on its own -- most
-        # importantly one that crashes during startup -- otherwise lingers as a
-        # ZOMBIE for as long as this watcher lives. kill(0) succeeds on a zombie,
-        # so the owner's start() saw "alive" for a server that had already
-        # aborted, and burned the whole start timeout instead of failing in the
-        # ~100ms the server actually took to die.
-        #
-        # Record the status where the owner can read it: start() runs in a
-        # process that is NOT the server's parent, so it cannot waitpid, and
-        # kill(0) is precisely what is broken here.
-        #
-        # Keep watching afterwards rather than exiting. Leaving the loop runs
-        # _watcher_terminate, which removes the data dir when delete_data is set
-        # -- destroying the error log and the launch log that start() is about to
-        # read for its failure message.
+        # Nothing else reaps the server, so a crashed one would linger as a
+        # zombie -- and kill(0) succeeds on a zombie, which made start() report
+        # it alive and wait out the whole timeout. Keep watching after the reap:
+        # exiting here would run teardown and delete the logs start() needs.
         $reaped ||= $class->_reap_server($server_pid, $data_dir);
 
         next if kill(0, $master_pid);
@@ -325,10 +249,8 @@ sub _do_watch {
     }
 
     unless (eval { $class->_watcher_terminate(send_sig => $signal, fast_sig => $fast_signal, got_sig => $kill, pid => $server_pid, dir => $data_dir, delete_data => $delete_data, already_reaped => $reaped); 1 }) {
-        # warn $err, not $@: entering an eval BLOCK clears $@, so the inner
-        # warn always printed "Warning: something's wrong" and every teardown
-        # failure reached the operator with its message stripped off. The eval
-        # is only here so a warn that itself dies cannot stop the _exit.
+        # warn $err, not $@: entering an eval BLOCK clears $@, which stripped
+        # the message off every teardown failure.
         my $err = $@;
         eval { warn $err };
         POSIX::_exit(1);
@@ -337,19 +259,15 @@ sub _do_watch {
     POSIX::_exit(0);
 }
 
-# Where the watcher leaves the server's wait status for the owning process.
-# Lives in the instance dir because that is the only channel the two share: the
-# watcher is detached and the owner is not the server's parent.
 sub server_exit_status_file {
     my $class = shift;
     my ($dir) = @_;
     return "$dir/server-exit-status";
 }
 
-# Non-blocking reap. Returns true once the server has been collected, false
-# while it is still running. Never dies: this runs inside the watch loop, and a
-# failure to record the status must not take the watcher down and orphan a
-# server.
+# Non-blocking reap; writes the wait status to server_exit_status_file() and
+# returns true once collected. Never dies -- this runs in the watch loop, and
+# taking the watcher down would orphan the server.
 sub _reap_server {
     my $class = shift;
     my ($pid, $dir) = @_;
@@ -361,18 +279,9 @@ sub _reap_server {
         $status = $?;
     }
 
-    # Report collected ONLY for a real reap ($got > 0, which for a targeted
-    # waitpid means $got == $pid). 0 means the server is still running.
-    #
-    # Negative is ECHILD: there is no child to wait on, and we cannot tell WHY.
-    # It covers "died and the kernel auto-reaped it" (which watch() now guards
-    # against by taking SIGCHLD back to DEFAULT before spawning, though this
-    # code must not assume that succeeded) but equally "this pid was never our
-    # child" or "something else already collected it". We get no
-    # status out of it either way, so claiming the server was collected would be
-    # asserting more than we know -- and teardown keys off that claim to decide
-    # whether it may skip the kill. Report not-collected instead, which leaves
-    # the kill path behaving exactly as it did before this reaping existed.
+    # Only a real reap counts. Negative is ECHILD, which yields no status and
+    # cannot distinguish "auto-reaped" from "never our child"; teardown keys off
+    # this to decide whether it may skip the kill, so do not overclaim.
     return 0 unless $got > 0;
 
     my $file = $class->server_exit_status_file($dir);
@@ -410,44 +319,35 @@ sub _watcher_terminate {
     my $got_sig  = $params{got_sig};
     my $send_sig = $params{send_sig} // $got_sig // 'TERM';
 
-    # The watch loop may already have reaped the server (it died on its own).
-    # Both kill paths below would then misbehave: _watcher_kill opens with
-    # "kill($sig, $pid) or die", and a reaped pid cannot be signalled, so every
-    # stop() and eliminate() on such a database would start throwing "Could not
-    # send kill signal" -- and _watcher_kill_fast would go on to die "Something
-    # else reaped our process" when waitpid returned -1.
-    #
-    # Worse than a spurious die: a reaped pid is free for the OS to recycle, so
-    # signalling it can land on an unrelated process -- the same pid-reuse hazard
-    # documented above stop() for the watcher pid. Skip straight to data-dir
-    # cleanup, which is all that is left to do.
+    # Already reaped by the watch loop: signalling the pid now could hit an
+    # unrelated process that has since been given it.
     my $reaped = $params{already_reaped};
 
-    # fast_eliminate(): kill the server immediately with its fast-stop signal
-    # (SIGKILL by default, or a clean immediate-shutdown signal the driver picks
-    # to avoid leaking OS resources), reap it, drop the data dir. No graceful
-    # shutdown -- the data dir is disposable so its integrity does not matter.
-    # Used only for clones being deleted.
+    # fast_eliminate(): no graceful shutdown, the dir is disposable.
     if ($got_sig && $got_sig eq 'FAST_TERM') {
-        $class->_watcher_kill_fast($pid, $params{fast_sig}) unless $reaped;
+        my $stopped = $reaped || $class->_watcher_kill_fast($pid, $params{fast_sig});
 
-        # Ignore errors here. eval because File::Path hard-dies (not routed
-        # through the 'error' handler) if the owner process deletes this same
-        # tree concurrently; deletion is idempotent best-effort.
-        my $err = [];
-        eval { remove_tree($dir, {safe => 1, error => \$err}) }
-            if $params{delete_data} && -d $dir;
+        _remove_data_dir($dir) if $stopped && $params{delete_data};
 
         return;
     }
 
-    $class->_watcher_kill($send_sig, $pid, $params{fast_sig}) unless $reaped;
+    my $stopped = $reaped || $class->_watcher_kill($send_sig, $pid, $params{fast_sig});
 
-    if ($params{delete_data} && $got_sig && $got_sig eq 'TERM') {
-        # Ignore errors here (eval: see FAST_TERM above).
-        my $err = [];
-        eval { remove_tree($dir, {safe => 1, error => \$err}) } if -d $dir;
-    }
+    _remove_data_dir($dir) if $stopped && $params{delete_data} && $got_sig && $got_sig eq 'TERM';
+}
+
+# Best-effort, and eval'd: File::Path hard-dies rather than routing through its
+# error handler when the owner deletes this same tree concurrently.
+sub _remove_data_dir {
+    my ($dir) = @_;
+
+    return unless -d $dir;
+
+    my $err = [];
+    eval { remove_tree($dir, {safe => 1, error => \$err}) };
+
+    return;
 }
 
 sub _watcher_kill_fast {
@@ -456,7 +356,12 @@ sub _watcher_kill_fast {
 
     $sig ||= 'KILL';
 
-    kill($sig, $pid) or return;
+    unless (kill($sig, $pid)) {
+        # ESRCH is the only failure that proves the server is gone.
+        return 1 if $! == ESRCH;
+        warn "Could not signal server pid $pid with SIG$sig: $!";
+        return 0;
+    }
 
     # Reap the server. With SIGKILL this resolves almost immediately. With a
     # clean immediate-shutdown signal (e.g. PostgreSQL's SIGQUIT, chosen so the
@@ -497,7 +402,7 @@ sub _watcher_kill_fast {
     die "Something else reaped our process" if $check < 0;
     die "Reaped the wrong process '$check' instead of '$pid'" if $pid != $check;
 
-    return;
+    return 1;
 }
 
 # Seconds a graceful stop may take before the watcher escalates (and before
@@ -522,28 +427,20 @@ sub _watcher_kill {
 
     $fast_sig ||= 'KILL';
 
-    # A vanished server is not an error here, it is the job already being done.
-    # Dying instead propagates out of _do_watch, which exits(1) WITHOUT running
-    # the data-dir removal below it -- so the disposable directory leaks. That
-    # is reachable whenever something outside this process collected the server
-    # (an inherited SIGCHLD => IGNORE auto-reap, say), and it leaked on master
-    # too. Neither branch below dies, for that reason; they differ in whether
-    # the operator hears about it.
+    # Neither branch dies: a die here unwinds past the caller's cleanup and
+    # leaks the data dir.
     unless (kill($sig, $pid)) {
         my $err = $!;
 
-        # ESRCH: already gone, which is the job done. Return so the caller
-        # proceeds to the data-dir removal.
-        return if $err == ESRCH;
+        # ESRCH is the only failure that proves the server is gone.
+        return 1 if $err == ESRCH;
 
-        # Anything else (EPERM, meaning the pid now belongs to someone else)
-        # leaves us unable to either signal or reap it. Say so loudly, but still
-        # return rather than die: dying here unwinds out of _do_watch before the
-        # removal below it and LEAKS the disposable directory, which is the very
-        # failure the ESRCH case above was added to stop. A warning plus a
-        # cleaned-up directory beats a silent leak with a stack trace.
-        warn "Could not signal server pid $pid: $err";
-        return;
+        # Anything else (EINVAL from a bad stop_sig, EPERM from a recycled pid)
+        # leaves it possibly alive. Do not die -- that unwinds past the caller's
+        # cleanup and leaks the dir -- but return false so the caller does not
+        # delete a directory a live server may still be writing to.
+        warn "Could not signal server pid $pid with SIG$sig: $err";
+        return 0;
     }
 
     # How long to wait for a graceful shutdown before escalating, and how much
@@ -613,7 +510,7 @@ sub _watcher_kill {
     die "Something else reaped our process" if $check < 0;
     die "Reaped the wrong process '$check' instead of '$pid'" if $pid != $check;
 
-    return;
+    return 1;
 }
 
 # stop(), eliminate(), and detach() each signal the watcher process by pid. Once
@@ -702,31 +599,14 @@ sub wait {
     # from DESTROY) can land on a recycled pid now owned by another process.
     delete $self->{+WATCHER_PID};
 
-    # A voluntary watcher exit guarantees the server was reaped first, but the
-    # watcher can also die abnormally (or we just SIGKILLed it above), leaving
-    # the server alive. Verify with a read-only kill(0) probe -- NEVER send
-    # the server pid a real signal here: the pid may already be recycled to an
-    # unrelated process (the pid-reuse hazard the watcher teardown guards
-    # against), so a false "alive" can only cost a bounded wait and a warning,
-    # never a wrong-process kill. In the normal case the server is long dead
-    # and this costs a single failed kill(0).
-    # Skip the probe entirely once we can prove the server was already reaped,
-    # because then $spid may have been RECYCLED to an unrelated process and
-    # kill(0) would report a false "alive" -- stalling here for the full
-    # $timeout and emitting a misleading warning on every teardown.
+    # An abnormal watcher death can leave the server alive, so verify with a
+    # read-only kill(0). Never send a real signal here -- the pid may have been
+    # recycled, and a false "alive" should cost a warning, not a wrong kill.
     #
-    # That window used to be milliseconds wide (the server was reaped in
-    # _watcher_terminate, immediately before the watcher exited). Now the watch
-    # loop reaps a server that dies on its own, which can be minutes earlier,
-    # so the window is wide enough to matter on a busy host.
-    #
-    # Two independent proofs that the server was reaped. Either suffices, and
-    # they establish it by different routes: a recorded exit status means the
-    # WATCH LOOP reaped it (possibly long before the watcher exited), while a
-    # missing data dir means _watcher_terminate ran to completion, since removal
-    # happens only after the kill and reap. Neither holds when the watcher died
-    # abnormally -- which is precisely the case the probe exists for, so it
-    # still runs there.
+    # Skipped when the server is known reaped, since a recycled pid would then
+    # report a false "alive" and stall for the full timeout. Either a recorded
+    # exit status (the watch loop reaped it) or a missing data dir (teardown ran
+    # to completion) proves that; neither holds after an abnormal death.
     my $reaped_dir = $self->{+DATA_DIR};
     my $known_dead
         = $reaped_dir
@@ -780,6 +660,23 @@ this process will kill the database server and delete the data dir, then exit.
 
 The main process can also send signals to this one to make it stop, clean up,
 etc.
+
+=head1 METHODS
+
+=over 4
+
+=item $path = DBIx::QuickDB::Watcher->server_exit_status_file($instance_dir)
+
+Path of the file the watcher writes when it reaps the database server, holding
+the raw wait status.
+
+The owning process is not the server's parent, so it cannot C<waitpid> and
+cannot tell a crashed server from a slow one -- C<kill(0)> succeeds on a zombie.
+This file is how it finds out. L<DBIx::QuickDB::Driver/start> polls for it to
+fail fast on a server that died during startup, and removes it before spawning a
+new server so a previous crash cannot fail the next start.
+
+=back
 
 =head1 SIGNALS
 
