@@ -35,7 +35,7 @@ use Capture::Tiny qw/capture/;
 our @POOL_TEMP_DIRS;
 sub pool_tempdir {
     my $cleanup = $^O eq 'MSWin32' ? 0 : 1;
-    my $dir = tempdir(CLEANUP => $cleanup);
+    my $dir = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => $cleanup);
     push @POOL_TEMP_DIRS => $dir unless $cleanup;
     return $dir;
 }

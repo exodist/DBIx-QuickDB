@@ -19,7 +19,7 @@ plan skip_all => "Requires a POSIX shell for the fake rsync" if $^O eq 'MSWin32'
 my ($libdir) = map { abs_path($_) } grep { -f "$_/DBIx/QuickDB/Util.pm" } qw{lib ../lib};
 plan skip_all => "Cannot locate the distribution's lib/ directory" unless $libdir && -d $libdir;
 
-my $tmp = tempdir(CLEANUP => 1);
+my $tmp = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
 my $bin = "$tmp/bin";
 make_path($bin);
 make_path("$tmp/src");

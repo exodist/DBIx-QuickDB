@@ -4,36 +4,47 @@ use warnings;
 use Test2::V0;
 use File::Find qw/find/;
 
-# Every tempdir/tempfile template in lib/ must contain $$. File::Temp draws
-# names from rand(), so identically-seeded processes walk the same sequence and
-# recycle freed names, and two of them copying into one dir corrupts a database.
-# That has now been fixed twice, so this is the guard against a third.
+# Every tempdir/tempfile template here must contain $$. File::Temp draws names
+# from rand(), and Test2 seeds srand from the date, so every test process walks
+# the identical name sequence and recycles freed names. Two of them copying into
+# one dir corrupts a database; two test files sharing a name means one deletes
+# the other's directory mid-run, which failed a release.
 #
 # A static scan, so it needs no database server and catches a new call site when
 # it is added rather than when some CI job loses the race.
 
 # By contents, not by name: a bare -d 'lib' also matches t/lib from cwd t/.
 my ($libdir) = grep { -f "$_/DBIx/QuickDB.pm" } qw{lib ../lib};
+my ($tdir)   = grep { -f "$_/tempdir_pid.t" } qw{t .};
 
 plan skip_all => "Cannot locate the distribution's lib/ directory to scan"
     unless $libdir;
 
+plan skip_all => "Cannot locate the distribution's t/ directory to scan"
+    unless $tdir;
+
+my %expected = ($libdir => 4, $tdir => 41);
+
 my @files;
-find(
-    {
-        no_chdir => 1,
-        wanted   => sub { push @files => $File::Find::name if -f $_ && m/\.pm$/ },
-    },
-    $libdir,
-);
+for my $dir ($libdir, $tdir) {
+    my @found;
+    find(
+        {
+            no_chdir => 1,
+            wanted   => sub { push @found => $File::Find::name if -f $_ && m/\.(pm|t)$/ },
+        },
+        $dir,
+    );
 
-@files = sort @files;
+    push @files => map { [$dir, $_] } sort @found;
+}
 
-plan skip_all => "No modules found under '$libdir' to scan" unless @files;
+plan skip_all => "No files found to scan" unless @files;
 
-my $found_any = 0;
+my %found_any;
 
-for my $file (@files) {
+for my $pair (@files) {
+    my ($dir, $file) = @$pair;
     my $content = do {
         open(my $fh, '<', $file) or die "Could not open '$file': $!";
         local $/;
@@ -71,7 +82,7 @@ for my $file (@files) {
         # A template with no X placeholders is not a generated name at all.
         next unless $template =~ m/X/;
 
-        $found_any++;
+        $found_any{$dir}++;
 
         like(
             $template,
@@ -81,8 +92,10 @@ for my $file (@files) {
     }
 }
 
-# Exact count, so a whole file cannot drop out of coverage unnoticed.
-is($found_any, 4, "Scan reached every known tempdir/tempfile template in lib/")
-    or diag("Expected 4 checked templates. If a call site was legitimately added or removed, update this count; if not, the scan has gone blind.");
+# Exact counts, so a whole file cannot drop out of coverage unnoticed.
+for my $dir ($libdir, $tdir) {
+    is($found_any{$dir}, $expected{$dir}, "Scan reached every known tempdir/tempfile template in $dir/")
+        or diag("Expected $expected{$dir} checked templates under '$dir'. If a call site was legitimately added or removed, update this count; if not, the scan has gone blind.");
+}
 
 done_testing;

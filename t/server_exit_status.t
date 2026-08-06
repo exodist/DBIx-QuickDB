@@ -26,7 +26,7 @@ use QDB::FakeDriver;
 # called it alive and waited out the whole timeout. The watcher now reaps it and
 # records the wait status where the owner, which cannot waitpid, can read it.
 
-my $dir = tempdir(CLEANUP => 1);
+my $dir = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
 
 # Returns -1 rather than dying, so an exhausted poll budget fails one assertion
 # instead of aborting the file.
@@ -58,7 +58,7 @@ subtest zombie_defeats_kill_0 => sub {
 };
 
 subtest reap_records_status => sub {
-    my $sdir = tempdir(CLEANUP => 1);
+    my $sdir = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
     my $file = DBIx::QuickDB::Watcher->server_exit_status_file($sdir);
 
     my $pid = fork();
@@ -90,7 +90,7 @@ subtest reap_records_status => sub {
 };
 
 subtest reap_records_signal => sub {
-    my $sdir = tempdir(CLEANUP => 1);
+    my $sdir = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
     my $file = DBIx::QuickDB::Watcher->server_exit_status_file($sdir);
 
     my $pid = fork();
@@ -112,7 +112,7 @@ subtest reap_records_signal => sub {
 };
 
 subtest running_server_is_not_reaped => sub {
-    my $sdir = tempdir(CLEANUP => 1);
+    my $sdir = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
     my $file = DBIx::QuickDB::Watcher->server_exit_status_file($sdir);
 
     my $pid = fork();
@@ -127,7 +127,7 @@ subtest running_server_is_not_reaped => sub {
 };
 
 subtest missing_child_is_not_reported_collected => sub {
-    my $sdir = tempdir(CLEANUP => 1);
+    my $sdir = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
     my $file = DBIx::QuickDB::Watcher->server_exit_status_file($sdir);
 
     # waitpid returning -1 does not prove the server is dead. Claiming collected
@@ -137,7 +137,7 @@ subtest missing_child_is_not_reported_collected => sub {
 };
 
 subtest sigchld_ignore_auto_reap => sub {
-    my $sdir = tempdir(CLEANUP => 1);
+    my $sdir = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
     my $file = DBIx::QuickDB::Watcher->server_exit_status_file($sdir);
 
     # With SIGCHLD ignored the kernel reaps the child, and waitpid then returns
@@ -195,7 +195,7 @@ subtest reap_survives_unwritable_dir => sub {
 # watcher and a real Driver::start via QDB::FakeDriver.
 
 subtest watch_loop_records_status_and_start_fails_fast => sub {
-    my $dir = tempdir(CLEANUP => 1);
+    my $dir = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
 
     local $ENV{QDB_START_TIMEOUT} = 30;
 
@@ -222,7 +222,7 @@ subtest watch_loop_records_status_and_start_fails_fast => sub {
 };
 
 subtest watch_loop_records_a_signalled_server => sub {
-    my $dir = tempdir(CLEANUP => 1);
+    my $dir = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
 
     local $ENV{QDB_START_TIMEOUT} = 30;
 
@@ -252,7 +252,7 @@ subtest watcher_owns_child_reaping_regardless_of_the_caller => sub {
     skip_all "Needs Linux /proc/self/status to read the inherited signal mask"
         unless $^O eq 'linux' && -r '/proc/self/status';
 
-    my $dir  = tempdir(CLEANUP => 1);
+    my $dir  = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
     my $out  = "$dir/siginfo";
 
     local $ENV{QDB_START_TIMEOUT} = 5;
@@ -299,7 +299,7 @@ for my $case (
     {name => 'fast_eliminate', method => 'fast_eliminate', args => {fast_stop_signal => 999, fast_destroy => 1}},
 ) {
     subtest "unstoppable_server_still_loses_its_data_dir_via_$case->{name}" => sub {
-        my $dir = tempdir(CLEANUP => 1);
+        my $dir = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
 
         local $ENV{QDB_START_TIMEOUT} = 3;
         local $ENV{QDB_STOP_GRACE}    = 1;
@@ -317,7 +317,7 @@ for my $case (
         # where warnings{} cannot reach it. Its STDERR is whatever fd 2 was when
         # start() forked, so redirect across the fork and restore straight after
         # -- the watcher keeps the file, this process keeps the harness.
-        my ($errfh, $errfile) = tempfile(UNLINK => 1);
+        my ($errfh, $errfile) = tempfile("QDB-TEST-$$-XXXXXX", TMPDIR => 1, UNLINK => 1);
         open(my $saved_stderr, '>&', \*STDERR) or die "Could not save STDERR: $!";
         open(STDERR, '>&', $errfh) or die "Could not redirect STDERR: $!";
 
@@ -385,7 +385,7 @@ for my $method (qw/eliminate fast_eliminate/) {
         # helper would pass with nothing wired to it.
         local $ENV{QDB_STOP_GRACE} = 1;
 
-        my $sdir = tempdir(CLEANUP => 1);
+        my $sdir = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
 
         open(my $sfh, '>', DBIx::QuickDB::Watcher->server_exit_status_file($sdir))
             or die "Could not write status: $!";
@@ -433,7 +433,7 @@ subtest reusable_data_dir_is_never_removed => sub {
     # The other side of the boundary. A cleanup => 0 dir is somebody's template
     # -- Pool builds its cache this way -- and clones are made from it long after
     # this process is gone. "Remove it anyway" applies only to disposable dirs.
-    my $dir = tempdir(CLEANUP => 1);
+    my $dir = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
 
     local $ENV{QDB_START_TIMEOUT} = 3;
 
@@ -447,7 +447,7 @@ subtest reusable_data_dir_is_never_removed => sub {
 
 subtest teardown_still_cleans_up_normally => sub {
     # The guard above must not cost the ordinary case its cleanup.
-    my $dir = tempdir(CLEANUP => 1);
+    my $dir = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
 
     local $ENV{QDB_START_TIMEOUT} = 3;
 
@@ -463,7 +463,7 @@ subtest teardown_still_cleans_up_normally => sub {
 };
 
 subtest vanished_server_does_not_block_data_dir_cleanup => sub {
-    my $dir = tempdir(CLEANUP => 1);
+    my $dir = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
 
     # A pid that is gone: kill() fails with ESRCH. _watcher_kill used to die
     # there ("Could not send kill signal"), and that die propagates out of
@@ -481,7 +481,7 @@ subtest vanished_server_does_not_block_data_dir_cleanup => sub {
         or diag("died: $@");
 
     # And the whole teardown completes, including the removal it guards.
-    my $ddir = tempdir(CLEANUP => 1);
+    my $ddir = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
     open(my $fh, '>', "$ddir/payload") or die "Could not write payload: $!";
     close($fh);
 

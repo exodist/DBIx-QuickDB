@@ -39,7 +39,7 @@ sub run_perl {
     return defined($out) ? $out : '';
 }
 
-my $tmp  = tempdir(CLEANUP => 1);
+my $tmp  = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
 my $root = "$tmp/fakeroot";
 make_path("$root/DBIx/QuickDB");
 
@@ -170,7 +170,7 @@ subtest decoy_lib_in_cwd_is_not_loaded => sub {
     skip_all "Cannot locate lib/ and t/lib from this cwd"
         unless $real_lib && $test_lib && -d $real_lib && -d $test_lib;
 
-    my $cwd  = tempdir(CLEANUP => 1);
+    my $cwd  = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
     my $mark = "$cwd/DECOY-WAS-LOADED";
     my $ddir = "$cwd/db";
     make_path("$cwd/lib/DBIx/QuickDB", $ddir);
@@ -220,8 +220,8 @@ subtest chdir_after_load_does_not_reach_a_decoy => sub {
         unless $real_lib && $test_lib && -d $real_lib && -d $test_lib;
 
     # A: real modules, reachable relatively. B: the decoy, chdir'd into later.
-    my $a    = tempdir(CLEANUP => 1);
-    my $b    = tempdir(CLEANUP => 1);
+    my $a    = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
+    my $b    = tempdir("QDB-TEST-$$-XXXXXX", TMPDIR => 1, CLEANUP => 1);
     my $mark = "$b/DECOY-WAS-LOADED";
     my $ddir = "$b/db";
     make_path("$b/lib/DBIx/QuickDB", $ddir);
