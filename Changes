@@ -26,6 +26,9 @@
       Pool templates) are still never removed.
     - Watcher teardown failures now report their reason instead of a bare
       "Warning: something's wrong".
+    - The watcher no longer re-execs itself with a hardcoded relative "-Ilib",
+      which could load a different version of the watcher than the process that
+      spawned it. It forwards the parent's own resolution, fixed at load time.
 
 0.000061  2026-08-02 19:49:26-07:00 America/Los_Angeles
 

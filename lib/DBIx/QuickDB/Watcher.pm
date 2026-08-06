@@ -5,12 +5,28 @@ use warnings;
 our $VERSION = '0.000062';
 
 use Carp qw/croak/;
+use Cwd qw/abs_path/;
 use Errno qw/ESRCH/;
 use POSIX qw/:sys_wait_h/;
 use Time::HiRes qw/sleep time/;
 use Scalar::Util qw/weaken/;
 use File::Path qw/remove_tree/;
 
+# Resolved at load time, not at spawn time: $INC{} can be relative, and an
+# application may chdir before starting a database, which would resolve it
+# against the wrong directory and hand the watcher a different Watcher.pm.
+my $LOADED_FROM = do {
+    my $file = $INC{'DBIx/QuickDB/Watcher.pm'};
+
+    my $dir;
+    if (defined($file) && length($file)) {
+        my $root = $file;
+        $root =~ s{[\\/]?\QDBIx/QuickDB/Watcher.pm\E$}{};
+        $dir = abs_path(length($root) ? $root : '.');
+    }
+
+    (defined($dir) && length($dir) && -d $dir) ? $dir : undef;
+};
 
 use DBIx::QuickDB::Util::HashBase qw{
     <db <args
@@ -94,6 +110,36 @@ sub start {
     POSIX::_exit(0);
 }
 
+# -I args for the re-exec'd watcher: the directory this module was loaded from,
+# then the rest of @INC. The watcher must load the same Watcher.pm its parent
+# did, so the parent's own resolution is forwarded rather than guessed.
+#
+# -I rather than PERL5LIB, which the MySQLCom and MariaDB drivers deliberately
+# blank so vendor scripts cannot reach application modules.
+#
+# $root is only passed by tests; it defaults to the load-time capture.
+sub _watcher_inc_args {
+    my ($root) = @_ ? @_ : ($LOADED_FROM);
+
+    my @dirs;
+    push @dirs => $root if defined $root;
+
+    # @INC hooks (refs) cannot be expressed as -I.
+    push @dirs => grep { !ref($_) && defined($_) && length($_) } @INC;
+
+    # Absolutizing the rest is hygiene only -- this runs in the forked watcher,
+    # which shares the caller's cwd, so a relative entry would resolve the same
+    # either way. $LOADED_FROM above is what actually pins the module.
+    my (@out, %seen);
+    for my $dir (@dirs) {
+        my $abs = abs_path($dir);
+        $dir = $abs if defined($abs) && length($abs);
+        next if $seen{$dir}++;
+        push @out => $dir;
+    }
+
+    return map {"-I$_"} @out;
+}
 
 sub watch {
     my $self = shift;
@@ -147,7 +193,7 @@ sub watch {
     POSIX::sigprocmask(POSIX::SIG_BLOCK(), POSIX::SigSet->new(POSIX::SIGUSR1(), POSIX::SIGINT(), POSIX::SIGTERM()));
 
     exec(
-        $^X, '-Ilib',
+        $^X, _watcher_inc_args(),
 
         '-e' => "require DBIx::QuickDB::Watcher; DBIx::QuickDB::Watcher->_do_watch()",
 
