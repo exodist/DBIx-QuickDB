@@ -81,6 +81,23 @@ structurally cannot see that class of bug. This has bitten once already: a test
 asserting `abs_path('lib')` was green through nine review rounds and would have
 failed every CPAN Testers report.
 
+**Run the two paths one at a time, never concurrently.** Each fans out to
+roughly `-j` × `QDB_INSTALL_JOBS` database servers, so two full suites at once
+is ~128 servers and has OOM'd this machine. On a loaded box, or when anything
+else is running, halve the fan-out and cap the run:
+
+    systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 \
+        timeout 900 env AUTHOR_TESTING=1 QDB_INSTALL_JOBS=2 prove -Ilib -r t -j8
+
+The scope makes a runaway die inside its own cgroup instead of taking the
+machine with it. Expect ~83s instead of ~46s.
+
+If a run is killed part way, its watchers can be left holding live servers.
+Signal the **watcher** (`kill -TERM <db-quick-watcher pid>`), not the server:
+the watcher then stops the server and removes the data dir the normal way.
+`ps -eo args | grep '^db-quick-watcher'` finds them -- note `pgrep -f` matches
+its own command line.
+
 Without `AUTHOR_TESTING` the suite only exercises the system-installed
 database servers. With it, the test helpers also scan `~/dbs/*/bin` for
 developer installs of MariaDB/MySQL/Percona/PostgreSQL and run every
