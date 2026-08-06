@@ -21,7 +21,11 @@ use Time::HiRes qw/sleep/;
 skip_all "POSIX wait-status and zombie semantics do not exist on $^O"
     if $^O eq 'MSWin32';
 
+use FindBin qw/$Bin/;
+use lib "$Bin/lib";
+
 use DBIx::QuickDB::Watcher;
+use QDB::FakeDriver;
 
 # The watcher's server is its own child and nothing else reaps it, so a server
 # that dies on its own used to linger as a zombie for the life of the watcher.
@@ -210,6 +214,100 @@ subtest reap_survives_unwritable_dir => sub {
     }
 
     ok($reaped, "Reaped even though the status file could not be written");
+};
+
+# ---------------------------------------------------------------------------
+# Integration. Everything above tests _reap_server in isolation, which proves
+# the helper works but NOT that anything calls it. Removing the _reap_server
+# call from the watch loop entirely used to leave the whole suite passing, so
+# these drive a REAL watcher and a REAL Driver::start against a server whose
+# behavior the test dictates (QDB::FakeDriver, no database binaries needed).
+# ---------------------------------------------------------------------------
+
+subtest watch_loop_records_status_and_start_fails_fast => sub {
+    my $dir = tempdir(CLEANUP => 1);
+
+    local $ENV{QDB_START_TIMEOUT} = 30;
+
+    my $db = QDB::FakeDriver->new(
+        dir       => $dir,
+        exit_code => 7,
+        cleanup   => 0,
+        autostart => 0,
+    );
+
+    my $start = time;
+    my $ok    = eval { $db->start; 1 };
+    my $err   = $@;
+    my $took  = time - $start;
+
+    ok(!$ok, "start() failed for a server that exited during startup");
+
+    # The timeout is 30s and the server dies in milliseconds. Anything near the
+    # timeout means the loop is not reaping and start() is falling back to
+    # waiting the whole thing out -- which is exactly the bug.
+    ok($took < 10, "Failed fast (${\ sprintf('%.2f', $took)}s) rather than waiting out the 30s timeout");
+
+    like($err, qr/exited during startup/, "Reported a startup exit, not a timeout");
+    like($err, qr/exit value 7/, "Carried the server's decoded exit value end to end");
+};
+
+subtest watch_loop_records_a_signalled_server => sub {
+    my $dir = tempdir(CLEANUP => 1);
+
+    local $ENV{QDB_START_TIMEOUT} = 30;
+
+    # Aborts itself; the wait status carries a signal rather than an exit code.
+    my $db = QDB::FakeDriver->new(
+        dir          => $dir,
+        start_script => 'kill("ABRT", $$); sleep 30',
+        cleanup      => 0,
+        autostart    => 0,
+    );
+
+    my $ok  = eval { $db->start; 1 };
+    my $err = $@;
+
+    ok(!$ok, "start() failed for a server killed by a signal");
+    like($err, qr/killed by signal 6/, "Decoded the terminating signal rather than an exit value");
+};
+
+subtest vanished_server_does_not_block_data_dir_cleanup => sub {
+    my $dir = tempdir(CLEANUP => 1);
+
+    # A pid that is gone: kill() fails with ESRCH. _watcher_kill used to die
+    # there ("Could not send kill signal"), and that die propagates out of
+    # _do_watch, which exits WITHOUT reaching the remove_tree below it -- so the
+    # disposable data dir leaked. Reachable whenever something outside the
+    # watcher collected the server.
+    my $pid = fork();
+    die "Could not fork: $!" unless defined $pid;
+    if (!$pid) { POSIX::_exit(0) }
+    waitpid($pid, 0);
+
+    my $ok = eval { DBIx::QuickDB::Watcher->_watcher_kill('TERM', $pid, 'KILL'); 1 };
+
+    ok($ok, "_watcher_kill returns instead of dying when the server is already gone")
+        or diag("died: $@");
+
+    # And the whole teardown completes, including the removal it guards.
+    my $ddir = tempdir(CLEANUP => 1);
+    open(my $fh, '>', "$ddir/payload") or die "Could not write payload: $!";
+    close($fh);
+
+    my $done = eval {
+        DBIx::QuickDB::Watcher->_watcher_terminate(
+            send_sig    => 'TERM',
+            got_sig     => 'TERM',
+            pid         => $pid,
+            dir         => $ddir,
+            delete_data => 1,
+        );
+        1;
+    };
+
+    ok($done, "_watcher_terminate completed for an already-collected server") or diag("died: $@");
+    ok(!-d $ddir, "The disposable data dir was removed rather than leaked");
 };
 
 done_testing;

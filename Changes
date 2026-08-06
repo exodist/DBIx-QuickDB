@@ -32,8 +32,10 @@
     - clone_dir failures now report the decoded exit code (and any terminating
       signal), the source and destination paths, and rsync's captured stderr,
       instead of a raw wait status such as "rsync returned 5888". rsync verbose
-      progress is unaffected, as it goes to stdout rather than stderr. The same
-      decoding is applied to the cp and File::Copy::Recursive fallbacks.
+      progress is unaffected, as it goes to stdout rather than stderr. The cp
+      fallback gets the same wait-status decoding; the File::Copy::Recursive
+      fallback runs in-process and so has no wait status, and now reports the
+      source, the destination and the OS error instead of a bare "$!".
     - clone_dir now retries an rsync exit 23 ("partial transfer due to error")
       twice before giving up, without pre-cleaning the destination, since
       "rsync -a --delete" is idempotent and self-healing. A retry that recovers
@@ -46,6 +48,17 @@
       dir, so start() now fails in milliseconds with the real exit status (plus
       the launch log it already captured) rather than after a full timeout, and
       teardown skips signalling a pid it has already reaped.
+    - Watcher teardown no longer leaks the data directory when the server is
+      already gone. kill() on a vanished pid fails with ESRCH, which made
+      _watcher_kill die; that died out of the watch loop, which exited without
+      reaching the data-dir removal, so a disposable directory was left behind.
+      ESRCH is now treated as the work already being done and teardown proceeds
+      to cleanup, while any other kill failure (EPERM, which would mean the pid
+      now belongs to someone else) still raises.
+    - The watcher now resets SIGCHLD to its default before spawning the server,
+      instead of inheriting the application's disposition across the fork. With
+      SIGCHLD ignored the kernel reaps the server itself, so no exit status
+      could be recorded and teardown would signal a pid that no longer exists.
     - The watcher no longer re-execs itself with a hardcoded relative "-Ilib".
       That resolved against the current working directory, so a process whose
       CWD contained lib/DBIx/QuickDB/Watcher.pm ran a different version of the

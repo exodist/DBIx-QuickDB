@@ -231,10 +231,13 @@ sub clone {
     if (my $log = $clone->error_log) { unlink($log) if -f $log }
     unlink($_) for glob("$new_dir/cmd-log-*");
 
-    # Likewise the recorded server exit status: clone_dir copies the whole
-    # instance dir, so a source whose server died would hand every clone a stale
-    # status file and start() would fail the clone instantly for a crash that
-    # belonged to its template.
+    # Likewise the recorded server exit status, which clone_dir copies along
+    # with everything else in the instance dir. Belt and braces rather than the
+    # load-bearing guard: start() scrubs this file unconditionally before it
+    # spawns a watcher, so a clone cannot in fact be failed by its template's
+    # recorded crash. What this adds is that a freshly made clone never carries
+    # a stale record of a death that was not its own -- including a clone that
+    # is never started and only ever inspected on disk.
     unlink(DBIx::QuickDB::Watcher->server_exit_status_file($new_dir));
 
     $clone->write_config();

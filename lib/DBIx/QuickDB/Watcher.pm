@@ -5,6 +5,7 @@ use warnings;
 our $VERSION = '0.000062';
 
 use Carp qw/croak/;
+use Errno qw/ESRCH/;
 use POSIX qw/:sys_wait_h/;
 use Time::HiRes qw/sleep time/;
 use Scalar::Util qw/weaken/;
@@ -134,6 +135,23 @@ sub watch {
     local $SIG{INT}  = sub { $kill = 'INT' };
     local $SIG{USR1} = sub { $kill = 'FAST_TERM' };
     local $SIG{HUP} = sub { $hup = 1 };
+
+    # Take ownership of child reaping before spawning the server. This process
+    # inherited the application's SIGCHLD disposition across the double fork,
+    # and a disposition of IGNORE makes the KERNEL reap the server the moment it
+    # exits -- behind our back and before _reap_server can ever see it. The
+    # consequences are not subtle: no exit status is recorded, so start() cannot
+    # fail fast and burns the whole QDB_START_TIMEOUT reporting only "not
+    # running"; and the watch loop never latches already_reaped, so teardown
+    # still takes the kill path against a pid that no longer exists (and which
+    # the OS is free to have recycled).
+    #
+    # DEFAULT rather than a handler: this process must reap the server itself,
+    # in _reap_server and in the teardown kill paths. It also survives the exec
+    # below correctly -- exec resets caught signals to default and preserves
+    # ignored ones, so setting DEFAULT here is what makes the post-exec
+    # disposition DEFAULT even when the application had it ignored.
+    local $SIG{CHLD} = 'DEFAULT';
 
     my $start_pid = $$;
     my $pid = $self->spawn();
@@ -446,7 +464,18 @@ sub _watcher_kill {
 
     $fast_sig ||= 'KILL';
 
-    kill($sig, $pid) or die "Could not send kill signal";
+    # A vanished server is not an error here, it is the job already being done.
+    # Dying instead propagates out of _do_watch, which exits(1) WITHOUT running
+    # the data-dir removal below it -- so the disposable directory leaks. That
+    # is reachable whenever something outside this process collected the server
+    # (an inherited SIGCHLD => IGNORE auto-reap, say), and it leaked on master
+    # too. Only ESRCH is forgiven: any other failure (EPERM, notably, which
+    # would mean the pid now belongs to someone else) still dies rather than
+    # pretending the server is gone.
+    unless (kill($sig, $pid)) {
+        return if $! == ESRCH;
+        die "Could not send kill signal: $!";
+    }
 
     # How long to wait for a graceful shutdown before escalating, and how much
     # longer before giving up entirely. Keep this generous: a slow or loaded
