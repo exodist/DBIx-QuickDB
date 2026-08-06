@@ -16,6 +16,7 @@ use DBIx::QuickDB::Util::HashBase qw{
     <watcher_pid
     <master_pid
     <log_file
+    <data_dir
 
     <stopped
     <eliminated
@@ -28,6 +29,10 @@ sub init {
     my $self = shift;
 
     $self->{+MASTER_PID} ||= $$;
+
+    # Captured up front: wait() needs it after teardown, when the DB reference
+    # has been weakened and may already be gone.
+    $self->{+DATA_DIR} //= $self->{+DB}->dir;
 
     $self->{+LOG_FILE} = $self->{+DB}->gen_log;
 
@@ -138,7 +143,7 @@ sub watch {
     my $mpid = $self->{+MASTER_PID};
     my $spid = $self->{+SERVER_PID} or die "No server pid";
 
-    my $ddir = $self->{+DB}->dir;
+    my $ddir = $self->{+DATA_DIR};
     my $ssig = $self->{+DB}->stop_sig // 'TERM';
     my $fsig = $self->{+DB}->fast_stop_sig // 'KILL';
     my $delete_data = $self->{+DB}->should_cleanup ? 1 : 0;
@@ -212,6 +217,7 @@ sub _do_watch {
     my $delete_data = $params{delete_data} // 0;
     my $owner_kill  = $params{owner_kill} // 'TERM';
 
+    my $reaped = 0;
     my $hupped = 0;
     while (!$kill) {
         if ($hup && !$hupped) {
@@ -219,21 +225,87 @@ sub _do_watch {
             open(STDOUT, '>', \$blah) or warn "$!";
             close(STDERR);
             open(STDERR, '>', \$blah) or warn "$!";
+            $hupped = 1;
         }
 
         sleep 0.1;
+
+        # Reap the server. It is our child (exec preserved the relationship),
+        # and nothing else reaps it, so a server that dies on its own -- most
+        # importantly one that crashes during startup -- otherwise lingers as a
+        # ZOMBIE for as long as this watcher lives. kill(0) succeeds on a zombie,
+        # so the owner's start() saw "alive" for a server that had already
+        # aborted, and burned the whole start timeout instead of failing in the
+        # ~100ms the server actually took to die.
+        #
+        # Record the status where the owner can read it: start() runs in a
+        # process that is NOT the server's parent, so it cannot waitpid, and
+        # kill(0) is precisely what is broken here.
+        #
+        # Keep watching afterwards rather than exiting. Leaving the loop runs
+        # _watcher_terminate, which removes the data dir when delete_data is set
+        # -- destroying the error log and the launch log that start() is about to
+        # read for its failure message.
+        $reaped ||= $class->_reap_server($server_pid, $data_dir);
 
         next if kill(0, $master_pid);
         $kill = $owner_kill;
     }
 
-    unless (eval { $class->_watcher_terminate(send_sig => $signal, fast_sig => $fast_signal, got_sig => $kill, pid => $server_pid, dir => $data_dir, delete_data => $delete_data); 1 }) {
+    unless (eval { $class->_watcher_terminate(send_sig => $signal, fast_sig => $fast_signal, got_sig => $kill, pid => $server_pid, dir => $data_dir, delete_data => $delete_data, already_reaped => $reaped); 1 }) {
         my $err = $@;
         eval { warn $@ };
         POSIX::_exit(1);
     }
 
     POSIX::_exit(0);
+}
+
+# Where the watcher leaves the server's wait status for the owning process.
+# Lives in the instance dir because that is the only channel the two share: the
+# watcher is detached and the owner is not the server's parent.
+sub server_exit_status_file {
+    my $class = shift;
+    my ($dir) = @_;
+    return "$dir/server-exit-status";
+}
+
+# Non-blocking reap. Returns true once the server has been collected, false
+# while it is still running. Never dies: this runs inside the watch loop, and a
+# failure to record the status must not take the watcher down and orphan a
+# server.
+sub _reap_server {
+    my $class = shift;
+    my ($pid, $dir) = @_;
+
+    my ($got, $status);
+    {
+        local $?;
+        $got    = waitpid($pid, WNOHANG);
+        $status = $?;
+    }
+
+    # Report collected ONLY for a real reap ($got > 0, which for a targeted
+    # waitpid means $got == $pid). 0 means the server is still running.
+    #
+    # Negative is ECHILD: there is no child to wait on, and we cannot tell WHY.
+    # It covers "died and the kernel auto-reaped it" (a SIGCHLD disposition of
+    # IGNORE in the owning application is inherited across fork and preserved
+    # across exec, so the kernel reaps behind our back) but equally "this pid
+    # was never our child" or "something else already collected it". We get no
+    # status out of it either way, so claiming the server was collected would be
+    # asserting more than we know -- and teardown keys off that claim to decide
+    # whether it may skip the kill. Report not-collected instead, which leaves
+    # the kill path behaving exactly as it did before this reaping existed.
+    return 0 unless $got > 0;
+
+    my $file = $class->server_exit_status_file($dir);
+    if (open(my $fh, '>', $file)) {
+        print $fh "$status\n";
+        close($fh);
+    }
+
+    return 1;
 }
 
 sub spawn {
@@ -262,13 +334,26 @@ sub _watcher_terminate {
     my $got_sig  = $params{got_sig};
     my $send_sig = $params{send_sig} // $got_sig // 'TERM';
 
+    # The watch loop may already have reaped the server (it died on its own).
+    # Both kill paths below would then misbehave: _watcher_kill opens with
+    # "kill($sig, $pid) or die", and a reaped pid cannot be signalled, so every
+    # stop() and eliminate() on such a database would start throwing "Could not
+    # send kill signal" -- and _watcher_kill_fast would go on to die "Something
+    # else reaped our process" when waitpid returned -1.
+    #
+    # Worse than a spurious die: a reaped pid is free for the OS to recycle, so
+    # signalling it can land on an unrelated process -- the same pid-reuse hazard
+    # documented above stop() for the watcher pid. Skip straight to data-dir
+    # cleanup, which is all that is left to do.
+    my $reaped = $params{already_reaped};
+
     # fast_eliminate(): kill the server immediately with its fast-stop signal
     # (SIGKILL by default, or a clean immediate-shutdown signal the driver picks
     # to avoid leaking OS resources), reap it, drop the data dir. No graceful
     # shutdown -- the data dir is disposable so its integrity does not matter.
     # Used only for clones being deleted.
     if ($got_sig && $got_sig eq 'FAST_TERM') {
-        $class->_watcher_kill_fast($pid, $params{fast_sig});
+        $class->_watcher_kill_fast($pid, $params{fast_sig}) unless $reaped;
 
         # Ignore errors here. eval because File::Path hard-dies (not routed
         # through the 'error' handler) if the owner process deletes this same
@@ -280,7 +365,7 @@ sub _watcher_terminate {
         return;
     }
 
-    $class->_watcher_kill($send_sig, $pid, $params{fast_sig});
+    $class->_watcher_kill($send_sig, $pid, $params{fast_sig}) unless $reaped;
 
     if ($params{delete_data} && $got_sig && $got_sig eq 'TERM') {
         # Ignore errors here (eval: see FAST_TERM above).
@@ -527,7 +612,29 @@ sub wait {
     # against), so a false "alive" can only cost a bounded wait and a warning,
     # never a wrong-process kill. In the normal case the server is long dead
     # and this costs a single failed kill(0).
-    if (my $spid = $self->{+SERVER_PID}) {
+    # Skip the probe entirely once we can prove the server was already reaped,
+    # because then $spid may have been RECYCLED to an unrelated process and
+    # kill(0) would report a false "alive" -- stalling here for the full
+    # $timeout and emitting a misleading warning on every teardown.
+    #
+    # That window used to be milliseconds wide (the server was reaped in
+    # _watcher_terminate, immediately before the watcher exited). Now the watch
+    # loop reaps a server that dies on its own, which can be minutes earlier,
+    # so the window is wide enough to matter on a busy host.
+    #
+    # Two independent proofs that the server was reaped. Either suffices, and
+    # they establish it by different routes: a recorded exit status means the
+    # WATCH LOOP reaped it (possibly long before the watcher exited), while a
+    # missing data dir means _watcher_terminate ran to completion, since removal
+    # happens only after the kill and reap. Neither holds when the watcher died
+    # abnormally -- which is precisely the case the probe exists for, so it
+    # still runs there.
+    my $reaped_dir = $self->{+DATA_DIR};
+    my $known_dead
+        = $reaped_dir
+        && (!-d $reaped_dir || -f $self->server_exit_status_file($reaped_dir));
+
+    if (!$known_dead and my $spid = $self->{+SERVER_PID}) {
         my $sstart = time;
         while (kill(0, $spid)) {
             if (time - $sstart > $timeout) {
