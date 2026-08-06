@@ -14,6 +14,18 @@
       such as "rsync returned 5888".
     - clone_dir now retries an rsync exit 23 (partial transfer) twice before
       giving up, and warns when a retry recovers.
+    - The watcher now reaps its server. A server that died during startup became
+      a zombie, and kill(0) succeeds on a zombie, so start() called it alive and
+      waited out the whole QDB_START_TIMEOUT; it now fails in milliseconds with
+      the real exit status.
+    - The watcher now resets SIGCHLD to its default before spawning the server.
+      An application that ignores SIGCHLD had the kernel reap the server first,
+      leaving no exit status to record.
+    - Watcher teardown now removes a disposable data directory even when the
+      server cannot be stopped. Reusable directories (cleanup => 0, used for
+      Pool templates) are still never removed.
+    - Watcher teardown failures now report their reason instead of a bare
+      "Warning: something's wrong".
 
 0.000061  2026-08-02 19:49:26-07:00 America/Los_Angeles
 
