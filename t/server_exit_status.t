@@ -3,7 +3,7 @@ use warnings;
 
 use Test2::V0;
 use POSIX qw/:sys_wait_h/;
-use File::Temp qw/tempdir/;
+use File::Temp qw/tempdir tempfile/;
 
 # Without this "sleep 0.05" is CORE::sleep(0), collapsing the poll budgets below
 # from 5 seconds to 5 milliseconds and flaking under -j16.
@@ -313,7 +313,20 @@ for my $case (
             %{$case->{args}},
         );
 
-        $db->start;
+        # The watcher warns about the undeliverable signal from its own process,
+        # where warnings{} cannot reach it. Its STDERR is whatever fd 2 was when
+        # start() forked, so redirect across the fork and restore straight after
+        # -- the watcher keeps the file, this process keeps the harness.
+        my ($errfh, $errfile) = tempfile(UNLINK => 1);
+        open(my $saved_stderr, '>&', \*STDERR) or die "Could not save STDERR: $!";
+        open(STDERR, '>&', $errfh) or die "Could not redirect STDERR: $!";
+
+        my $started = eval { $db->start; 1 };
+        my $start_err = $@;
+
+        open(STDERR, '>&', $saved_stderr) or die "Could not restore STDERR: $!";
+        close($saved_stderr);
+        die $start_err unless $started;
 
         my $watcher = $db->watcher;
         my $spid    = $watcher ? $watcher->server_pid : 0;
@@ -334,6 +347,17 @@ for my $case (
             join("\n", @$warnings),
             qr/still appears to be alive/,
             "wait() reported the server that outlived its watcher",
+        );
+
+        my $watcher_stderr = do {
+            open(my $fh, '<', $errfile) or die "Could not read '$errfile': $!";
+            local $/;
+            <$fh> // '';
+        };
+        like(
+            $watcher_stderr,
+            qr/Could not signal server pid \Q$spid\E with SIG999: /,
+            "The watcher reported the signal it could not deliver",
         );
 
         ok(kill(0, $spid), "Server survived, as an invalid signal guarantees");
