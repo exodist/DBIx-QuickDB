@@ -1,5 +1,7 @@
 {{$NEXT}}
 
+0.000062  2026-08-06 15:35:35-07:00 America/Los_Angeles
+
     - Pool instance directory names now include the pid. Identically-seeded or
       forked processes drew the same File::Temp names and could recycle a freed
       one, letting two processes copy into one directory and corrupt a clone.
