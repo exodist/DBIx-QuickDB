@@ -285,6 +285,79 @@ subtest watcher_owns_child_reaping_regardless_of_the_caller => sub {
         or diag("SigIgn=$hex -- the watcher passed on the caller's ignored SIGCHLD, so the kernel will reap the server and no exit status can ever be recorded");
 };
 
+# Removing a disposable data dir is a goal in its own right, not a reward for a
+# successful kill: a dir that outlives the process that asked for it is the
+# failure the watcher exists to prevent. A server that cannot be signalled at
+# all is already pathological, and its dir must still go. Driven through the
+# PUBLIC teardown paths, since those are what a consumer actually calls.
+for my $case (
+    {name => 'DESTROY',         args => {stop_signal => 999}},
+    {name => 'destroy_quietly', args => {stop_signal => 999, fast_stop_signal => 999, fast_destroy => 1}},
+) {
+    subtest "unstoppable_server_still_loses_its_data_dir_through_$case->{name}" => sub {
+        my $dir = tempdir(CLEANUP => 1);
+
+        local $ENV{QDB_START_TIMEOUT} = 3;
+        local $ENV{QDB_STOP_GRACE}    = 1;
+
+        my $db = QDB::FakeDriver->new(
+            dir         => $dir,
+            serve       => 1,
+            run_seconds => 30,
+            cleanup     => 1,
+            autostart   => 0,
+            %{$case->{args}},
+        );
+
+        $db->start;
+
+        my $spid = $db->watcher ? $db->watcher->server_pid : 0;
+        ok($spid, "Got a server pid") or return;
+
+        # The signal is invalid, so nothing teardown does can stop the server.
+        undef $db;
+
+        ok(kill(0, $spid), "Server survived, as this setup guarantees");
+        ok(!-d $dir, "Its disposable data dir was removed anyway");
+
+        kill('KILL', $spid);
+        waitpid($spid, 0);
+    };
+}
+
+subtest reusable_data_dir_is_never_removed => sub {
+    # The other side of the boundary. A cleanup => 0 dir is somebody's template
+    # -- Pool builds its cache this way -- and clones are made from it long after
+    # this process is gone. "Remove it anyway" applies only to disposable dirs.
+    my $dir = tempdir(CLEANUP => 1);
+
+    local $ENV{QDB_START_TIMEOUT} = 3;
+
+    my $db = QDB::FakeDriver->new(dir => $dir, serve => 1, run_seconds => 30, cleanup => 0, autostart => 0);
+
+    $db->start;
+    undef $db;
+
+    ok(-d $dir, "A reusable data dir survives teardown");
+};
+
+subtest teardown_still_cleans_up_normally => sub {
+    # The guard above must not cost the ordinary case its cleanup.
+    my $dir = tempdir(CLEANUP => 1);
+
+    local $ENV{QDB_START_TIMEOUT} = 3;
+
+    my $db = QDB::FakeDriver->new(dir => $dir, serve => 1, run_seconds => 30, cleanup => 1, autostart => 0);
+
+    $db->start;
+
+    my $spid = $db->watcher ? $db->watcher->server_pid : 0;
+    undef $db;
+
+    ok(!-d $dir, "Data dir removed when the server really did stop");
+    ok(!($spid && kill(0, $spid)), "Server is gone");
+};
+
 subtest vanished_server_does_not_block_data_dir_cleanup => sub {
     my $dir = tempdir(CLEANUP => 1);
 

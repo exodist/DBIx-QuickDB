@@ -536,8 +536,8 @@ sub destroy_quietly {
         $watcher->fast_eliminate();
         $watcher->wait();
 
-        # The watcher removes the data dir; this is a defensive fallback in case
-        # it exited before doing so.
+        # The watcher removes the data dir; fallback for one that exited
+        # without doing so.
         $self->cleanup() if $self->should_cleanup;
     }
     elsif ($self->should_cleanup) {

@@ -49,14 +49,19 @@
       dir, so start() now fails in milliseconds with the real exit status (plus
       the launch log it already captured) rather than after a full timeout, and
       teardown skips signalling a pid it has already reaped.
-    - Watcher teardown no longer leaks the data directory when the server is
-      already gone. kill() on a vanished pid fails with ESRCH, which made
-      _watcher_kill die; that died out of the watch loop, which exited without
-      reaching the data-dir removal, so a disposable directory was left behind.
-      ESRCH is now treated as the work already being done and teardown proceeds
-      to cleanup. Any other kill failure (EPERM, which would mean the pid now
-      belongs to someone else) warns and also proceeds, since dying there is
-      what leaked the directory in the first place.
+    - Watcher teardown no longer leaks a disposable data directory when it
+      cannot stop the server. Removing that directory is a goal in its own
+      right, not a reward for a successful kill -- a directory that outlives the
+      process which asked for the database is the failure the watcher exists to
+      prevent. Previously any failure in the kill path (kill() returning ESRCH
+      for a vanished pid, a server that would not exit even for SIGKILL, or a
+      reap that came back unexpectedly) died out of the watch loop before the
+      removal ran, and the directory was left behind. The kill is now
+      best-effort and reports what went wrong, and the removal happens either
+      way. A server that cannot be signalled at all is already pathological; on
+      Linux its open handles keep working after the unlink.
+      Directories that are NOT disposable -- cleanup => 0, which is how Pool
+      builds the templates its clones come from -- are still never removed.
     - The watcher now resets SIGCHLD to its default before spawning the server,
       instead of inheriting the application's disposition across the fork. With
       SIGCHLD ignored the kernel reaps the server itself, so no exit status

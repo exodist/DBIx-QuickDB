@@ -323,18 +323,23 @@ sub _watcher_terminate {
     # unrelated process that has since been given it.
     my $reaped = $params{already_reaped};
 
-    # fast_eliminate(): no graceful shutdown, the dir is disposable.
+    # Removing the data dir is a goal in its own right, not a reward for a
+    # successful kill. A server we cannot stop is already pathological, and
+    # leaving its dir behind to outlive the process that asked for it is the
+    # failure we are here to prevent. On Linux the server's open handles keep
+    # working after the unlink; Windows may fare worse, which is accepted for a
+    # case this rare. So the kill is best-effort and never blocks the removal.
     if ($got_sig && $got_sig eq 'FAST_TERM') {
-        my $stopped = $reaped || $class->_watcher_kill_fast($pid, $params{fast_sig});
+        eval { $class->_watcher_kill_fast($pid, $params{fast_sig}) unless $reaped; 1 } or warn $@;
 
-        _remove_data_dir($dir) if $stopped && $params{delete_data};
+        _remove_data_dir($dir) if $params{delete_data};
 
         return;
     }
 
-    my $stopped = $reaped || $class->_watcher_kill($send_sig, $pid, $params{fast_sig});
+    eval { $class->_watcher_kill($send_sig, $pid, $params{fast_sig}) unless $reaped; 1 } or warn $@;
 
-    _remove_data_dir($dir) if $stopped && $params{delete_data} && $got_sig && $got_sig eq 'TERM';
+    _remove_data_dir($dir) if $params{delete_data} && $got_sig && $got_sig eq 'TERM';
 }
 
 # Best-effort, and eval'd: File::Path hard-dies rather than routing through its
