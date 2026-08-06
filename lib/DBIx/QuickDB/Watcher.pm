@@ -41,7 +41,22 @@ use DBIx::QuickDB::Util::HashBase qw{
     <detached
 
     <delete_data
+    <server_reaped
 };
+
+# The watch loop records its reap inside the data dir, which disposable teardown
+# then deletes -- so the proof is gone by the time wait() wants it. Latch it
+# before signalling, while the dir is still there.
+sub _latch_server_reaped {
+    my $self = shift;
+
+    return if $self->{+SERVER_REAPED};
+
+    my $dir = $self->{+DATA_DIR} or return;
+    $self->{+SERVER_REAPED} = 1 if -f $self->server_exit_status_file($dir);
+
+    return;
+}
 
 sub init {
     my $self = shift;
@@ -431,8 +446,9 @@ sub _watcher_kill {
 
     $fast_sig ||= 'KILL';
 
-    # Never die: that unwinds past the caller's data-dir removal, which happens
-    # regardless of whether the kill worked.
+    # A signal that cannot even be delivered is warning-only. The reap failures
+    # further down still throw; _watcher_terminate catches those and removes the
+    # data dir anyway.
     unless (kill($sig, $pid)) {
         my $err = $!;
 
@@ -526,6 +542,7 @@ sub stop {
     my $self = shift;
     return if $self->{+STOPPED}++ || $self->{+ELIMINATED};
     my $pid = $self->{+WATCHER_PID} or return;
+    $self->_latch_server_reaped;
     kill('INT', $pid);
 }
 
@@ -533,6 +550,7 @@ sub eliminate {
     my $self = shift;
     return if $self->{+ELIMINATED}++ || $self->{+STOPPED};
     my $pid = $self->{+WATCHER_PID} or return;
+    $self->_latch_server_reaped;
     kill('TERM', $pid);
 }
 
@@ -545,6 +563,7 @@ sub fast_eliminate {
     my $self = shift;
     return if $self->{+ELIMINATED}++ || $self->{+STOPPED};
     my $pid = $self->{+WATCHER_PID} or return;
+    $self->_latch_server_reaped;
     kill('USR1', $pid);
 }
 
@@ -610,10 +629,9 @@ sub wait {
     # would report a false "alive" and stall for the whole timeout. A missing
     # data dir proves nothing here -- teardown removes a disposable dir whether
     # or not it managed to stop the server.
-    my $dir = $self->{+DATA_DIR};
-    my $reaped_by_loop = $dir && -f $self->server_exit_status_file($dir);
+    $self->_latch_server_reaped;
 
-    if (!$reaped_by_loop and my $spid = $self->{+SERVER_PID}) {
+    if (!$self->{+SERVER_REAPED} and my $spid = $self->{+SERVER_PID}) {
         my $sstart = time;
         while (kill(0, $spid)) {
             if (time - $sstart > $timeout) {

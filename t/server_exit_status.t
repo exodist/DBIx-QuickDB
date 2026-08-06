@@ -7,7 +7,8 @@ use File::Temp qw/tempdir/;
 
 # Without this "sleep 0.05" is CORE::sleep(0), collapsing the poll budgets below
 # from 5 seconds to 5 milliseconds and flaking under -j16.
-use Time::HiRes qw/sleep/;
+use Time::HiRes qw/sleep time/;
+use File::Path qw/remove_tree/;
 
 # POSIX process semantics throughout: zombies, ECHILD, and a signal in the low 7
 # bits of the wait status. MSWin32 has none of it, and never builds a watcher.
@@ -324,6 +325,61 @@ for my $case (
         waitpid($spid, 0);
     };
 }
+
+subtest reap_proof_survives_the_dir_it_was_written_in => sub {
+    # The watch loop records its reap inside the data dir, and disposable
+    # teardown then deletes that dir. The result has to be latched before the
+    # signal that triggers that teardown, or wait() loses the proof and probes
+    # the stored pid instead -- which, for a server reaped long before its owner
+    # was destroyed, may name an unrelated live process by then. That costs the
+    # full stop timeout and warns about a server reaped ages ago.
+    #
+    # Driven through stop(), not the latch helper: calling the helper here would
+    # pass with nothing wired to it.
+    local $ENV{QDB_STOP_GRACE} = 1;
+
+    my $sdir = tempdir(CLEANUP => 1);
+
+    open(my $sfh, '>', DBIx::QuickDB::Watcher->server_exit_status_file($sdir))
+        or die "Could not write status: $!";
+    print $sfh "0\n";
+    close($sfh);
+
+    # Stands in for a watcher that has not exited yet, and for a server pid that
+    # has since been recycled to something unrelated and alive.
+    my $fake_watcher = fork();
+    die "Could not fork: $!" unless defined $fake_watcher;
+    if (!$fake_watcher) { $SIG{INT} = 'IGNORE'; sleep 60; POSIX::_exit(0) }
+
+    my $decoy_server = fork();
+    die "Could not fork: $!" unless defined $decoy_server;
+    if (!$decoy_server) { sleep 60; POSIX::_exit(0) }
+
+    my $watcher = bless {
+        DBIx::QuickDB::Watcher::DATA_DIR()    => $sdir,
+        DBIx::QuickDB::Watcher::MASTER_PID()  => $$,
+        DBIx::QuickDB::Watcher::SERVER_PID()  => $decoy_server,
+        DBIx::QuickDB::Watcher::WATCHER_PID() => $fake_watcher,
+    }, 'DBIx::QuickDB::Watcher';
+
+    $watcher->stop();
+
+    ok($watcher->server_reaped, "stop() latched the reap before the dir could be removed");
+
+    remove_tree($sdir);    # disposable cleanup takes the proof with it
+
+    kill('KILL', $fake_watcher);
+    waitpid($fake_watcher, 0);
+
+    my $start = time;
+    $watcher->wait();
+    my $took = time - $start;
+
+    ok($took < 1, "wait() returned at once rather than probing a recycled pid");
+
+    kill('KILL', $decoy_server);
+    waitpid($decoy_server, 0);
+};
 
 subtest reusable_data_dir_is_never_removed => sub {
     # The other side of the boundary. A cleanup => 0 dir is somebody's template
