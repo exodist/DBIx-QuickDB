@@ -207,16 +207,196 @@ sub clone_dir {
     return _clone_dir_fcr(@_);
 }
 
+# Turn a raw wait status into something an operator can act on. The old message
+# was "$RSYNC returned 5888" -- the undecoded wait status, with no exit code, no
+# signal, no paths, and no stderr, which had to be decoded by hand and then
+# correlated against unlabelled rsync lines in an interleaved parallel test log.
+sub _copy_error {
+    my ($cmd, $status, $src, $dest, $stderr, $bang) = @_;
+
+    my $msg = "$cmd failed copying '$src' -> '$dest': ";
+
+    # $bang is passed in rather than read from $! here: several filehandle ops
+    # and an unlink run between the system() and this call, any of which would
+    # have overwritten $! and left the reason blank.
+    if ($status == -1) {
+        $msg .= "could not execute (" . (defined($bang) ? $bang : $!) . ")";
+    }
+    elsif (my $sig = $status & 127) {
+        $msg .= "terminated by signal $sig" . (($status & 128) ? " (core dumped)" : "");
+    }
+    else {
+        $msg .= "exited " . ($status >> 8);
+    }
+
+    $msg .= "\n=== $cmd stderr ===\n$stderr" if defined($stderr) && length($stderr);
+
+    return $msg;
+}
+
+# Run $cmd with its stderr captured to a scratch file, returning ($status,
+# $stderr, $errno). Only stderr is redirected: rsync writes -vP progress to
+# STDOUT, so verbose runs still stream live exactly as before.
+sub _run_captured {
+    my (@cmd) = @_;
+
+    require File::Temp;
+
+    # QDB_TMPDIR is honored here for the same reason as every other temp
+    # creation in this distribution (see build_db and clone): it exists for
+    # hosts where the system temp dir is unusable, and when /tmp is unwritable
+    # File::Spec->tmpdir falls back to the CURRENT DIRECTORY -- which would drop
+    # scratch files into the caller's cwd, or fail a copy that previously needed
+    # no temp file at all.
+    #
+    # UNLINK => 1 is only a backstop for a die between here and the eval below;
+    # every path through the rest of this sub unlinks explicitly. It cannot be
+    # the primary cleanup, because File::Temp retains the handle in its
+    # deferred-unlink registry, so a leak here would hold BOTH the descriptor
+    # and the on-disk file until process exit rather than releasing them at
+    # scope exit the way a plain lexical handle would.
+    my ($fh, $file) = File::Temp::tempfile(
+        "qdb-copy-err-$$-XXXXXXXX",
+        $ENV{QDB_TMPDIR} ? (DIR => $ENV{QDB_TMPDIR}) : (TMPDIR => 1),
+        UNLINK => 1,
+    );
+
+    # Saving fd 2 is BEST EFFORT. A caller that has closed STDERR outright --
+    # a daemonizer closing inherited descriptors, say -- makes this dup fail
+    # with EBADF, and such a caller could copy perfectly well before this
+    # capture existed. Failing an entire multi-gigabyte clone because we could
+    # not set up diagnostics for it would be a plain regression, so fall back to
+    # running uncaptured: no stderr to report, but the copy still happens.
+    my $save;
+    unless (open($save, '>&', \*STDERR)) {
+        close($fh);
+        unlink($file);
+
+        system(@cmd);
+        my ($st, $bg) = ($?, $!);
+
+        return ($st, '', $bg);
+    }
+
+    # Restore STDERR on EVERY path, including a die from the redirect itself.
+    # Reopening STDERR closes it first, so bailing out mid-way would strand the
+    # process with no STDERR at all -- and free fd 2 for the next open()
+    # anywhere in the program, which a later child would then inherit as its
+    # stderr.
+    #
+    # Both the redirect and the read below go through File::Temp's own handle
+    # rather than reopening the path by name. Reopen-by-name is the symlink race
+    # File::Temp exists to avoid: on a shared, non-sticky temp dir another user
+    # could swap the path for a symlink between creation and reopen and have us
+    # truncate the target. This distribution supports running as root, so the
+    # privilege behind that write is not always low.
+    my ($status, $bang);
+    my $ok = eval {
+        open(STDERR, '>&', $fh) or die "Could not redirect STDERR: $!";
+
+        system(@cmd);
+
+        # Both before anything else can clobber them.
+        ($status, $bang) = ($?, $!);
+
+        1;
+    };
+    my $err = $@;
+
+    open(STDERR, '>&', $save) or warn "Could not restore STDERR: $!";
+    close($save);
+
+    # Drain and clean up BEFORE any rethrow. Letting an exception escape with
+    # $fh merely going out of scope does NOT release it: UNLINK => 1 puts the
+    # handle in File::Temp's deferred-unlink registry, so the descriptor and the
+    # file both survive until process exit. An application that wraps a
+    # multi-gigabyte clone in alarm with a dying handler and retries on timeout
+    # would burn one of each per attempt -- and perl's safe-signal delivery runs
+    # that handler at an op boundary inside the eval above, so it is exactly the
+    # path that would hit this.
+    #
+    # The dup'd descriptor shares its offset with $fh, so the child's writes
+    # advanced it; rewind before reading.
+    my $stderr = '';
+    if (seek($fh, 0, 0)) {
+        local $/;
+        $stderr = <$fh> // '';
+    }
+    close($fh);
+    unlink($file);
+
+    die $err unless $ok;
+
+    return ($status, $stderr, $bang);
+}
+
+# rsync exit 23 is "partial transfer due to error". Two concurrent rsyncs into
+# one destination produce it: bare --delete means --delete-during on rsync >= 3,
+# so each deletes the other's in-flight .basename.XXXXXX temp files and the
+# stat/rename then fails with ENOENT. The instance-dir collision that caused
+# that is fixed at the source (Pool::fetch_db), so this retry is a net for
+# unrelated transient IO rather than the primary defense.
+#
+# Retrying does NOT pre-clean the destination: rsync -a --delete is idempotent
+# and self-healing, so a second pass both completes the partial transfer and
+# deletes whatever extraneous files the first attempt left behind. Wiping the
+# destination first would force a full recopy of a multi-gigabyte data dir.
+#
+# 23 is not exclusively transient -- a missing source dir also exits 23 -- so a
+# hard failure costs a couple of pointless retries before dying correctly. Exit
+# 24 ("vanished source files") is deliberately NOT retried: it means the source
+# was removed, which retrying cannot fix.
+my $RSYNC_RETRIES = 3;
+
 sub _clone_dir_rsync {
     my ($src, $dest, %params) = @_;
-    system($RSYNC, '-a', '--delete', '--exclude' => '.nfs*', $params{checksum} ? ('-c') : (), $params{verbose} ? ( '-vP' ) : (), "$src/", $dest) and die "$RSYNC returned $?";
+
+    my @cmd = (
+        $RSYNC, '-a', '--delete', '--exclude' => '.nfs*',
+        $params{checksum} ? ('-c') : (),
+        $params{verbose}  ? ('-vP') : (),
+        "$src/", $dest,
+    );
+
+    for my $try (1 .. $RSYNC_RETRIES) {
+        my ($status, $stderr, $bang) = _run_captured(@cmd);
+
+        unless ($status) {
+            print STDERR $stderr if length $stderr;
+            return;
+        }
+
+        my $code = ($status == -1 || ($status & 127)) ? undef : ($status >> 8);
+
+        die _copy_error($RSYNC, $status, $src, $dest, $stderr, $bang)
+            if !defined($code) || $code != 23 || $try == $RSYNC_RETRIES;
+
+        # Say so before retrying. If the retry succeeds this warning is the ONLY
+        # record that a partial transfer happened -- and against master, where
+        # there was no retry, the same event always died loudly with rsync's
+        # stderr in front of the operator. Swallowing it here would trade a
+        # noisy failure for a silent one, which is the opposite of the point.
+        my $msg = "$RSYNC exited 23 (partial transfer) copying '$src' -> '$dest'"
+            . " on attempt $try of $RSYNC_RETRIES, retrying";
+        $msg .= "\n=== $RSYNC stderr ===\n$stderr" if length $stderr;
+        warn "$msg\n";
+
+        sleep(0.25 * $try);
+    }
+
+    return;
 }
 
 sub _clone_dir_cp {
     my ($src, $dest, %params) = @_;
     my $err;
     remove_tree($dest, {safe => 1, keep_root => 1, error => \$err}) if -d $dest;
-    system($CP, '-a', $params{verbose} ? ( '-v' ) : (), "$src/.", $dest) and die "$CP returned $?";
+
+    my ($status, $stderr, $bang) = _run_captured($CP, '-a', $params{verbose} ? ('-v') : (), "$src/.", $dest);
+    die _copy_error($CP, $status, $src, $dest, $stderr, $bang) if $status;
+    print STDERR $stderr if length $stderr;
+
+    return;
 }
 
 sub _clone_dir_fcr {
@@ -225,7 +405,8 @@ sub _clone_dir_fcr {
 
     my $err;
     remove_tree($dest, {safe => 1, keep_root => 1, error => \$err}) if -d $dest;
-    File::Copy::Recursive::dircopy($src, $dest) or die "$!";
+    File::Copy::Recursive::dircopy($src, $dest)
+        or die "File::Copy::Recursive::dircopy failed copying '$src' -> '$dest': $!";
 }
 
 sub strip_hash_defaults {

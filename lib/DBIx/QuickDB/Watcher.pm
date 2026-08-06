@@ -72,6 +72,51 @@ sub start {
     POSIX::_exit(0);
 }
 
+# -I args for the re-exec'd watcher.
+#
+# This used to be a hardcoded '-Ilib', added unconditionally regardless of how
+# the parent had actually resolved the module. '-Ilib' is relative to the CWD,
+# so any process whose CWD happened to contain lib/DBIx/QuickDB/Watcher.pm ran a
+# DIFFERENT version of the watcher than the process that spawned it -- observed
+# with a checkout carrying an older copy in ./lib while a newer release was
+# installed and loaded from site_perl. Silent version skew in the component that
+# owns teardown.
+#
+# The parent's own resolution is the only correct answer, so forward it: the
+# directory Watcher.pm was really loaded from first, followed by the rest of the
+# parent's @INC (so the modules the watcher needs stay reachable under
+# local::lib, perlbrew, etc).
+#
+# "First" is as close to a version pin as -I can get, not an absolute one: perl
+# expands -Idir into dir/$version and dir/$archname AHEAD of dir itself when
+# those exist. Reaching a different Watcher.pm through that would take a copy
+# inside an arch or version subdirectory of the loaded-from directory, which is
+# a broken install for a pure-perl module.
+#
+# @INC entries may be coderefs, arrayrefs or objects (@INC hooks); those cannot
+# be expressed as -I and are dropped. If the module itself came from such a hook
+# there is no directory to derive, and the filtered @INC is all we can offer.
+#
+# -I rather than PERL5LIB: higher precedence, explicit, and this distribution
+# deliberately BLANKS PERL5LIB elsewhere (see the MySQLCom and MariaDB drivers)
+# so vendor scripts cannot load application modules.
+sub _watcher_inc_args {
+    my $key = 'DBIx/QuickDB/Watcher.pm';
+
+    my @dirs;
+    if (my $file = $INC{$key}) {
+        my $root = $file;
+        if ($root =~ s{[\\/]?\Q$key\E$}{} && length($root) && -d $root) {
+            push @dirs => $root;
+        }
+    }
+
+    my %seen = map {($_ => 1)} @dirs;
+    push @dirs => grep { !ref($_) && defined($_) && length($_) && !$seen{$_}++ } @INC;
+
+    return map {"-I$_"} @dirs;
+}
+
 sub watch {
     my $self = shift;
     my ($wh) = @_;
@@ -119,7 +164,7 @@ sub watch {
     POSIX::sigprocmask(POSIX::SIG_BLOCK(), POSIX::SigSet->new(POSIX::SIGUSR1(), POSIX::SIGINT(), POSIX::SIGTERM()));
 
     exec(
-        $^X, '-Ilib',
+        $^X, _watcher_inc_args(),
 
         '-e' => "require DBIx::QuickDB::Watcher; DBIx::QuickDB::Watcher->_do_watch()",
 

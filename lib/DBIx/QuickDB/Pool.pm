@@ -264,6 +264,32 @@ sub add_driver {
     return;
 }
 
+# The user name prefixed onto each instance dir, so a shared instance_dir shows
+# at a glance whose instances are whose.
+#
+# Exposed rather than inlined so tests can predict the directory name by calling
+# this, instead of duplicating the rules here and silently drifting from them.
+sub instance_dir_user {
+    my $self = shift;
+
+    my $user = $ENV{USER} // $ENV{USERNAME} // 'quickdb';
+
+    # Sanitize: this is interpolated into a File::Temp template, and a '/' in it
+    # would send tempdir looking for a subdir of instance_dir that does not
+    # exist, failing with a confusing error. (Not a traversal risk -- the parent
+    # is pinned by DIR.) Real values that hit this include LDAP/AD-style logins
+    # such as 'jdoe@corp.example.com' and 'DOMAIN\jdoe'.
+    $user =~ s/[^\w.-]+/_/g;
+    $user = 'quickdb' unless length $user;
+
+    # Capped because the instance dir has to hold a unix socket, and sun_path
+    # maxes out at 107 bytes -- the same budget cache_check truncates its
+    # checksum for. Uncapped, a long login name alone could exhaust it.
+    $user = substr($user, 0, 12) if length($user) > 12;
+
+    return $user;
+}
+
 sub fetch_db {
     my $self = shift;
     my ($name, %params) = @_;
@@ -280,8 +306,26 @@ sub fetch_db {
     my %add_args;
     if (my $dir = $self->{+INSTANCE_DIR}) {
         require File::Temp;
-        my $user = $ENV{USER} // $ENV{USERNAME} // 'quickdb';
-        $add_args{dir} = File::Temp::tempdir("$user-XXXXXX", CLEANUP => 0, DIR => $dir);
+        my $user = $self->instance_dir_user;
+
+        # $$ in the template for the same reason as build_db and clone:
+        # File::Temp draws names from rand(), so forked or identically-seeded
+        # processes (e.g. a suite that calls srand($fixed) in every test
+        # process) walk the same name sequence. mkdir is exclusive, so two
+        # LIVE instances never share a dir -- the hazard is name RECYCLING.
+        # Every process tries the freed name first, and instances are created
+        # and destroyed continuously, so a delete/create race between unrelated
+        # jobs stops being unlikely and becomes routine: two processes rsync
+        # into one path and corrupt the clone. This site was missed when the
+        # other two templates gained their pid.
+        #
+        # Only 6 X's, matching Driver.pm's clone template rather than
+        # build_db's 8. The pid is what makes the name space per-process; the
+        # X's are only margin, and every character here is spent from the same
+        # 107-byte unix socket path budget that cache_check truncates its
+        # checksum for (see the note there). A pid costs up to 8 characters, so
+        # the rest of the name is kept as tight as it can be.
+        $add_args{dir} = File::Temp::tempdir("$user-$$-XXXXXX", CLEANUP => 0, DIR => $dir);
     }
 
     return $from->clone(autostart => 1, autostop => 1, cleanup => 1, %add_args, %{$spec->{clone_args} || {}}, %params);
@@ -920,6 +964,18 @@ No accessors.
 Normally db's are spun up in the system temp dir. This allows you to provide an
 alternate temporary database location.
 
+Each instance gets its own directory here, named
+C<< <user>-<pid>-<random> >>. The username comes from
+C<instance_dir_user()>, which sanitizes and length-caps it. The pid is
+required for correctness: File::Temp derives its random part from C<rand()>, so
+forked or identically-seeded processes would otherwise recycle each other's
+directory names.
+
+Keep this path short. The instance directory has to hold the database's unix
+socket, and C<sun_path> is limited to 107 bytes, so a long C<instance_dir> plus
+the instance name and socket name can exceed it and leave the server unable to
+start.
+
 =item library => $PACKAGE
 
 =item $pkg = $pool->library
@@ -1146,6 +1202,13 @@ subclass.
 =item $pool->vivify_db()
 
 =item $pool->reclaim()
+
+=item $user = $pool->instance_dir_user()
+
+The username prefixed onto each directory created under L</instance_dir>,
+sanitized and length-capped. Exposed so that tests and subclasses can predict
+the directory name instead of rebuilding it from C<$ENV{USER}> and drifting from
+the rules used here.
 
 =back
 
