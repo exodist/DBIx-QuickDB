@@ -26,7 +26,8 @@ sub fast_stop_sig {
 
 sub viable { (1, undef) }
 
-# Never created, so only the server exiting can end start()'s wait.
+# Only created when the server is told to serve; otherwise nothing but the
+# server exiting can end start()'s wait.
 sub socket {
     my $self = shift;
     return $self->{+DIR} . "/fake.sock";
@@ -102,6 +103,12 @@ Run the given code as the server via C<$^X -e> instead.
 Run the given code as the server via C</bin/sh -c> instead. Needed only when the
 server must report the signal disposition it inherited: perl resets SIGCHLD at
 interpreter startup, so a perl server cannot, while F<sh> passes it through.
+
+=item serve => $bool
+
+Have the server bind the socket C<start> polls for, so C<start> succeeds. For
+tests about teardown rather than startup. Without it the socket is never
+created, and only the server exiting ends the wait.
 
 =item stop_signal => $sig
 

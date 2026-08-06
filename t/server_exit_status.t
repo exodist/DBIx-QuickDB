@@ -292,10 +292,10 @@ subtest watcher_owns_child_reaping_regardless_of_the_caller => sub {
 # all is already pathological, and its dir must still go. Driven through the
 # PUBLIC teardown paths, since those are what a consumer actually calls.
 for my $case (
-    {name => 'DESTROY',         args => {stop_signal => 999}},
-    {name => 'destroy_quietly', args => {stop_signal => 999, fast_stop_signal => 999, fast_destroy => 1}},
+    {name => 'eliminate',      method => 'eliminate',      args => {stop_signal      => 999}},
+    {name => 'fast_eliminate', method => 'fast_eliminate', args => {fast_stop_signal => 999, fast_destroy => 1}},
 ) {
-    subtest "unstoppable_server_still_loses_its_data_dir_through_$case->{name}" => sub {
+    subtest "unstoppable_server_still_loses_its_data_dir_via_$case->{name}" => sub {
         my $dir = tempdir(CLEANUP => 1);
 
         local $ENV{QDB_START_TIMEOUT} = 3;
@@ -312,14 +312,22 @@ for my $case (
 
         $db->start;
 
-        my $spid = $db->watcher ? $db->watcher->server_pid : 0;
+        my $watcher = $db->watcher;
+        my $spid    = $watcher ? $watcher->server_pid : 0;
         ok($spid, "Got a server pid") or return;
 
-        # The signal is invalid, so nothing teardown does can stop the server.
-        undef $db;
+        # Checked at the WATCHER, before the driver is destroyed. Driver
+        # teardown calls cleanup() as its own fallback, which removes the dir
+        # regardless -- so asserting after DESTROY cannot tell which of the two
+        # did it, and passes even with the watcher's removal gated off. The
+        # watcher is the only cleanup there is when an owner exits without
+        # running destructors.
+        my $method = $case->{method};
+        $watcher->$method;
+        $watcher->wait;
 
-        ok(kill(0, $spid), "Server survived, as this setup guarantees");
-        ok(!-d $dir, "Its disposable data dir was removed anyway");
+        ok(kill(0, $spid), "Server survived, as an invalid signal guarantees");
+        ok(!-d $dir, "The watcher removed its disposable data dir anyway");
 
         kill('KILL', $spid);
         waitpid($spid, 0);
@@ -334,8 +342,9 @@ subtest reap_proof_survives_the_dir_it_was_written_in => sub {
     # was destroyed, may name an unrelated live process by then. That costs the
     # full stop timeout and warns about a server reaped ages ago.
     #
-    # Driven through stop(), not the latch helper: calling the helper here would
-    # pass with nothing wired to it.
+    # Driven through eliminate(), not the latch helper and not stop(): calling
+    # the helper would pass with nothing wired to it, and stop() sends SIGINT,
+    # which never reaches the removal this is about.
     local $ENV{QDB_STOP_GRACE} = 1;
 
     my $sdir = tempdir(CLEANUP => 1);
@@ -349,7 +358,7 @@ subtest reap_proof_survives_the_dir_it_was_written_in => sub {
     # has since been recycled to something unrelated and alive.
     my $fake_watcher = fork();
     die "Could not fork: $!" unless defined $fake_watcher;
-    if (!$fake_watcher) { $SIG{INT} = 'IGNORE'; sleep 60; POSIX::_exit(0) }
+    if (!$fake_watcher) { $SIG{TERM} = 'IGNORE'; sleep 60; POSIX::_exit(0) }
 
     my $decoy_server = fork();
     die "Could not fork: $!" unless defined $decoy_server;
@@ -362,9 +371,9 @@ subtest reap_proof_survives_the_dir_it_was_written_in => sub {
         DBIx::QuickDB::Watcher::WATCHER_PID() => $fake_watcher,
     }, 'DBIx::QuickDB::Watcher';
 
-    $watcher->stop();
+    $watcher->eliminate();
 
-    ok($watcher->server_reaped, "stop() latched the reap before the dir could be removed");
+    ok($watcher->server_reaped, "eliminate() latched the reap before the dir could be removed");
 
     remove_tree($sdir);    # disposable cleanup takes the proof with it
 
