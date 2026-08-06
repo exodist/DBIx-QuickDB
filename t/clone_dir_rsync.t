@@ -76,7 +76,16 @@ chmod(0755, "$bin/rsync") or die "Could not chmod fake rsync: $!";
         open(STDOUT, '>', '/dev/null');
         open(STDERR, '>', '/dev/null');
         no warnings 'exec';
-        exec("$bin/rsync");
+
+        # The BLOCK form, so this never reaches /bin/sh. A single-argument exec
+        # of a string containing a shell metacharacter -- which $bin does
+        # whenever TMPDIR holds a space or a quote -- makes perl run it through
+        # the shell, the probe then fails for that reason rather than noexec,
+        # and the whole file is skipped with an explanation that is simply
+        # false. A green run with this file's guards silently disabled is worse
+        # than a failure, and it would have reintroduced in the deciding step
+        # the very shell this test stopped using everywhere else.
+        exec {"$bin/rsync"} "$bin/rsync";
         POSIX::_exit(127);
     }
 
