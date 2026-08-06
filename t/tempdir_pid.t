@@ -23,10 +23,14 @@ use File::Find qw/find/;
 # catches a new call site the moment it is added rather than when some CI job
 # happens to lose the race.
 
-my $libdir = -d 'lib' ? 'lib' : '../lib';
+# Identify the tree by its contents, not by the name 'lib'. A bare -d 'lib' test
+# also matches t/lib when the cwd is t/, and the scan then quietly targeted the
+# wrong directory, found nothing, and failed the exact-count guard below instead
+# of skipping as this file intends.
+my ($libdir) = grep { -f "$_/DBIx/QuickDB.pm" } qw{lib ../lib};
 
-plan skip_all => "Cannot locate lib/ directory to scan"
-    unless -d $libdir;
+plan skip_all => "Cannot locate the distribution's lib/ directory to scan"
+    unless $libdir;
 
 my @files;
 find(

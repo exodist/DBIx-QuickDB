@@ -18,8 +18,11 @@ use Cwd qw/abs_path/;
 
 plan skip_all => "Requires a POSIX shell for the fake rsync" if $^O eq 'MSWin32';
 
-my $libdir = -d 'lib' ? abs_path('lib') : abs_path('../lib');
-plan skip_all => "Cannot locate lib/ directory" unless $libdir && -d $libdir;
+# By contents, not by the name 'lib': a bare -d 'lib' also matches t/lib when the
+# cwd is t/, and the child would then be handed a -I with no DBIx::QuickDB::Util
+# in it.
+my ($libdir) = map { abs_path($_) } grep { -f "$_/DBIx/QuickDB/Util.pm" } qw{lib ../lib};
+plan skip_all => "Cannot locate the distribution's lib/ directory" unless $libdir && -d $libdir;
 
 my $tmp = tempdir(CLEANUP => 1);
 my $bin = "$tmp/bin";
@@ -70,7 +73,10 @@ sub run_clone {
     local $ENV{FAKE_RSYNC_OK_AFTER} = $params{ok_after} // '';
     local $ENV{PATH}                = "$bin:$ENV{PATH}";
 
-    my $out = `$^X -I'$libdir' -e '$script' '$tmp/src' '$tmp/dest' 2>&1`;
+    # $^X is quoted like every other interpolation here: an unquoted one is
+    # word-split by the shell, so a perl installed under a path containing a
+    # space fails the whole file.
+    my $out = `'$^X' -I'$libdir' -e '$script' '$tmp/src' '$tmp/dest' 2>&1`;
 
     my $count = 0;
     if (open(my $lfh, '<', $log)) {
@@ -133,7 +139,7 @@ subtest closed_stderr_still_copies => sub {
         . ' my $e = $@; open(STDERR, ">&", \*STDOUT);'
         . ' print $ok ? "COPY_OK\n" : "COPY_DIED: $e\n";';
 
-    my $out = `$^X -I'$libdir' -e '$script' '$tmp/src' '$dest' 2>&1`;
+    my $out = `'$^X' -I'$libdir' -e '$script' '$tmp/src' '$dest' 2>&1`;
 
     like($out, qr/COPY_OK/, "clone_dir still copies when the caller has closed STDERR");
     ok(-f "$dest/afile", "The file really was copied");

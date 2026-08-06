@@ -186,7 +186,7 @@ subtest decoy_lib_in_cwd_is_not_loaded => sub {
         'print "CHILD_DONE\n"',
     );
 
-    my $got = `cd '$cwd' && QDB_DECOY_MARKER='$mark' QDB_START_TIMEOUT=5 $^X -I'$real_lib' -I'$test_lib' -e '$script' '$ddir' 2>&1`;
+    my $got = `cd '$cwd' && QDB_DECOY_MARKER='$mark' QDB_START_TIMEOUT=5 '$^X' -I'$real_lib' -I'$test_lib' -e '$script' '$ddir' 2>&1`;
 
     like($got, qr/CHILD_DONE/, "The child ran to completion");
     ok(!-e $mark, "The watcher did NOT load the decoy Watcher.pm sitting in its CWD")
@@ -247,7 +247,7 @@ subtest chdir_after_load_does_not_reach_a_decoy => sub {
     );
 
     # Relative -I on purpose: that is what makes %INC relative too.
-    my $got = `cd '$a' && QDB_DECOY_MARKER='$mark' QDB_START_TIMEOUT=5 $^X -Ilib -Itlib -e '$script' '$ddir' '$b' 2>&1`;
+    my $got = `cd '$a' && QDB_DECOY_MARKER='$mark' QDB_START_TIMEOUT=5 '$^X' -Ilib -Itlib -e '$script' '$ddir' '$b' 2>&1`;
 
     like($got, qr/CHILD_DONE/, "The child ran to completion");
     ok(!-e $mark, "A chdir after load does not make the watcher pick up a decoy")
