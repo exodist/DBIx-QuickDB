@@ -501,12 +501,10 @@ sub stop {
     $watcher->stop();
 
     unless ($params{no_wait}) {
-        # wait() blocks until the watcher process exits, and the watcher reaps
-        # the server before it exits -- so once wait() returns the server is
-        # gone. Trust that instead of polling a stored server pid: after the
-        # watcher exits that pid may have been recycled by the OS to an
-        # unrelated process, and polling it could hang/confess on the wrong
-        # process (the same pid-reuse hazard the watcher teardown guards against).
+        # Blocks until the watcher exits, having done everything it could to
+        # stop the server -- it warns rather than blocking if the server somehow
+        # survived. Do not poll the stored server pid instead: once the watcher
+        # is gone that pid may have been recycled to an unrelated process.
         $watcher->wait();
 
         # Remove a stale unix socket left behind by a hard kill so it does not

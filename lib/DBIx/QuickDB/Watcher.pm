@@ -362,10 +362,9 @@ sub _watcher_kill_fast {
     $sig ||= 'KILL';
 
     unless (kill($sig, $pid)) {
-        # ESRCH is the only failure that proves the server is gone.
-        return 1 if $! == ESRCH;
+        return if $! == ESRCH;
         warn "Could not signal server pid $pid with SIG$sig: $!";
-        return 0;
+        return;
     }
 
     # Reap the server. With SIGKILL this resolves almost immediately. With a
@@ -407,7 +406,7 @@ sub _watcher_kill_fast {
     die "Something else reaped our process" if $check < 0;
     die "Reaped the wrong process '$check' instead of '$pid'" if $pid != $check;
 
-    return 1;
+    return;
 }
 
 # Seconds a graceful stop may take before the watcher escalates (and before
@@ -432,20 +431,18 @@ sub _watcher_kill {
 
     $fast_sig ||= 'KILL';
 
-    # Neither branch dies: a die here unwinds past the caller's cleanup and
-    # leaks the data dir.
+    # Never die: that unwinds past the caller's data-dir removal, which happens
+    # regardless of whether the kill worked.
     unless (kill($sig, $pid)) {
         my $err = $!;
 
-        # ESRCH is the only failure that proves the server is gone.
-        return 1 if $err == ESRCH;
+        # ESRCH just means it beat us to it.
+        return if $err == ESRCH;
 
         # Anything else (EINVAL from a bad stop_sig, EPERM from a recycled pid)
-        # leaves it possibly alive. Do not die -- that unwinds past the caller's
-        # cleanup and leaks the dir -- but return false so the caller does not
-        # delete a directory a live server may still be writing to.
+        # leaves a server we cannot stop. Worth saying so.
         warn "Could not signal server pid $pid with SIG$sig: $err";
-        return 0;
+        return;
     }
 
     # How long to wait for a graceful shutdown before escalating, and how much
@@ -515,7 +512,7 @@ sub _watcher_kill {
     die "Something else reaped our process" if $check < 0;
     die "Reaped the wrong process '$check' instead of '$pid'" if $pid != $check;
 
-    return 1;
+    return;
 }
 
 # stop(), eliminate(), and detach() each signal the watcher process by pid. Once
@@ -604,20 +601,19 @@ sub wait {
     # from DESTROY) can land on a recycled pid now owned by another process.
     delete $self->{+WATCHER_PID};
 
-    # An abnormal watcher death can leave the server alive, so verify with a
-    # read-only kill(0). Never send a real signal here -- the pid may have been
-    # recycled, and a false "alive" should cost a warning, not a wrong kill.
+    # The server may have outlived the watcher, so verify with a read-only
+    # kill(0). Never send a real signal here -- the pid may have been recycled,
+    # and a false "alive" should cost a warning, not a wrong kill.
     #
-    # Skipped when the server is known reaped, since a recycled pid would then
-    # report a false "alive" and stall for the full timeout. Either a recorded
-    # exit status (the watch loop reaped it) or a missing data dir (teardown ran
-    # to completion) proves that; neither holds after an abnormal death.
-    my $reaped_dir = $self->{+DATA_DIR};
-    my $known_dead
-        = $reaped_dir
-        && (!-d $reaped_dir || -f $self->server_exit_status_file($reaped_dir));
+    # Skipped only when the watch loop recorded an exit status, which proves it
+    # reaped the server; the pid may since have been recycled, and probing it
+    # would report a false "alive" and stall for the whole timeout. A missing
+    # data dir proves nothing here -- teardown removes a disposable dir whether
+    # or not it managed to stop the server.
+    my $dir = $self->{+DATA_DIR};
+    my $reaped_by_loop = $dir && -f $self->server_exit_status_file($dir);
 
-    if (!$known_dead and my $spid = $self->{+SERVER_PID}) {
+    if (!$reaped_by_loop and my $spid = $self->{+SERVER_PID}) {
         my $sstart = time;
         while (kill(0, $spid)) {
             if (time - $sstart > $timeout) {
