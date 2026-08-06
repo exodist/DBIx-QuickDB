@@ -27,7 +27,7 @@ subtest loaded_from_dir_comes_first => sub {
     local %INC = (%INC, 'DBIx/QuickDB/Watcher.pm' => "$root/DBIx/QuickDB/Watcher.pm");
     local @INC = ('/nonexistent-alpha', '/nonexistent-beta');
 
-    my @args = DBIx::QuickDB::Watcher::_watcher_inc_args();
+    my @args = DBIx::QuickDB::Watcher::_watcher_inc_args($root);
 
     is($args[0], "-I$root", "Directory the module was really loaded from is passed first");
     is(
@@ -41,30 +41,39 @@ subtest no_hardcoded_relative_lib => sub {
     local %INC = (%INC, 'DBIx/QuickDB/Watcher.pm' => "$root/DBIx/QuickDB/Watcher.pm");
     local @INC = ('/nonexistent-alpha');
 
-    my @args = DBIx::QuickDB::Watcher::_watcher_inc_args();
+    my @args = DBIx::QuickDB::Watcher::_watcher_inc_args($root);
 
     # The regression itself: '-Ilib' must never be synthesized. It may only
     # appear when the parent genuinely had 'lib' in @INC (covered below).
     ok(!(grep { $_ eq '-Ilib' } @args), "No hardcoded relative -Ilib is injected");
 };
 
-subtest forwards_relative_entries_the_parent_actually_had => sub {
+subtest relative_entries_are_absolutized => sub {
     local %INC = (%INC, 'DBIx/QuickDB/Watcher.pm' => "$root/DBIx/QuickDB/Watcher.pm");
     local @INC = ('lib', '/nonexistent-alpha');
 
-    my @args = DBIx::QuickDB::Watcher::_watcher_inc_args();
+    my @args = DBIx::QuickDB::Watcher::_watcher_inc_args($root);
 
-    # The watcher inherits the parent's CWD, so a relative entry the parent
-    # really used resolves identically there. This is why dropping the
-    # hardcoded -Ilib does not break `prove -Ilib`.
-    ok((grep { $_ eq '-Ilib' } @args), "A relative entry the parent had is still forwarded");
+    # A relative entry must be forwarded, but resolved HERE, where the cwd is
+    # still the one it was meant against. Passing 'lib' through verbatim would
+    # let it resolve against the watcher's cwd instead -- and since both
+    # `prove -Ilib` and `use lib 'lib'` produce relative entries, an application
+    # that chdir'd before starting a database would hand the watcher a different
+    # Watcher.pm. That is the very skew this function exists to prevent.
+    my $abs = abs_path('lib');
+
+    ok(!(grep { $_ eq '-Ilib' } @args), "The relative entry is not forwarded verbatim");
+    ok((grep { $_ eq "-I$abs" } @args), "It is forwarded resolved against the parent's cwd");
+
+    # A path that does not resolve has nothing better to become, and is kept.
+    ok((grep { $_ eq '-I/nonexistent-alpha' } @args), "An unresolvable entry is passed through as-is");
 };
 
 subtest non_string_inc_entries_are_dropped => sub {
     local %INC = (%INC, 'DBIx/QuickDB/Watcher.pm' => "$root/DBIx/QuickDB/Watcher.pm");
     local @INC = (sub { }, ['array', 'hook'], bless({}, 'Some::Hook'), '/nonexistent-alpha');
 
-    my @args = DBIx::QuickDB::Watcher::_watcher_inc_args();
+    my @args = DBIx::QuickDB::Watcher::_watcher_inc_args($root);
 
     # @INC hooks cannot be expressed as -I. Passing one stringified would hand
     # the child a garbage path like -ICODE(0x...).
@@ -79,7 +88,7 @@ subtest deduplicates_the_derived_root => sub {
     local %INC = (%INC, 'DBIx/QuickDB/Watcher.pm' => "$root/DBIx/QuickDB/Watcher.pm");
     local @INC = ($root, '/nonexistent-alpha', $root);
 
-    my @args = DBIx::QuickDB::Watcher::_watcher_inc_args();
+    my @args = DBIx::QuickDB::Watcher::_watcher_inc_args($root);
 
     is(
         scalar(grep { $_ eq "-I$root" } @args),
@@ -89,11 +98,11 @@ subtest deduplicates_the_derived_root => sub {
 };
 
 subtest falls_back_when_no_directory_can_be_derived => sub {
-    # A module loaded through an @INC hook has no real directory behind it.
-    local %INC = (%INC, 'DBIx/QuickDB/Watcher.pm' => '/no/such/path/DBIx/QuickDB/Watcher.pm');
+    # A module loaded through an @INC hook has no real directory behind it, so
+    # the load-time capture comes out undef.
     local @INC = ('/nonexistent-alpha', '/nonexistent-beta');
 
-    my @args = DBIx::QuickDB::Watcher::_watcher_inc_args();
+    my @args = DBIx::QuickDB::Watcher::_watcher_inc_args(undef);
 
     is(
         \@args,
@@ -103,9 +112,13 @@ subtest falls_back_when_no_directory_can_be_derived => sub {
 };
 
 subtest real_process_resolution => sub {
-    # End to end against this process's actual state: every arg must be a real
-    # -I of a plain string, and the module we loaded must be reachable.
+    # No argument: the real load-time capture, against this process's actual
+    # state. Every arg must be a real -I of a plain string.
     my @args = DBIx::QuickDB::Watcher::_watcher_inc_args();
+
+    my $real = abs_path('lib');
+    is($args[0], "-I$real", "The load-time capture resolves to this checkout's lib, absolutely")
+        if $real && $INC{'DBIx/QuickDB/Watcher.pm'};
 
     ok(@args, "Produced some -I arguments");
     ok(!(grep { !m/^-I/ } @args), "Every argument is an -I flag");
@@ -156,13 +169,66 @@ subtest decoy_lib_in_cwd_is_not_loaded => sub {
         'print "CHILD_DONE\n"',
     );
 
-    # Absolute -I only: a relative entry in the parent's @INC would resolve
-    # against the child's CWD and reach the decoy legitimately.
     my $got = `cd '$cwd' && QDB_DECOY_MARKER='$mark' QDB_START_TIMEOUT=5 $^X -I'$real_lib' -I'$test_lib' -e '$script' '$ddir' 2>&1`;
 
     like($got, qr/CHILD_DONE/, "The child ran to completion");
     ok(!-e $mark, "The watcher did NOT load the decoy Watcher.pm sitting in its CWD")
         or diag("Decoy loaded -- watcher is running a different version than its parent.\nChild output:\n$got");
+};
+
+subtest chdir_after_load_does_not_reach_a_decoy => sub {
+    # The harder version, and the one the absolutization above exists for: the
+    # parent loads the real module through a RELATIVE @INC entry (exactly what
+    # `prove -Ilib` and `use lib 'lib'` give you), and only then chdirs somewhere
+    # that has its own lib/DBIx/QuickDB/Watcher.pm. Forwarding 'lib' verbatim
+    # would resolve it against the new cwd and silently run the decoy.
+    return if $^O eq 'MSWin32';    # needs the Unix watcher
+
+    my $real_lib = abs_path('lib');
+    my $test_lib = abs_path('t/lib');
+
+    unless ($real_lib && $test_lib && -d $real_lib && -d $test_lib) {
+        skip "Cannot locate lib/ and t/lib from this cwd", 2;
+        return;
+    }
+
+    # A: real modules, reachable relatively. B: the decoy, chdir'd into later.
+    my $a    = tempdir(CLEANUP => 1);
+    my $b    = tempdir(CLEANUP => 1);
+    my $mark = "$b/DECOY-WAS-LOADED";
+    my $ddir = "$b/db";
+    make_path("$b/lib/DBIx/QuickDB", $ddir);
+
+    symlink($real_lib, "$a/lib") or skip "Cannot symlink (needed to make lib/ relative)", 2 and return;
+    symlink($test_lib, "$a/tlib") or skip "Cannot symlink", 2 and return;
+
+    my $src = do {
+        open(my $in, '<', "$real_lib/DBIx/QuickDB/Watcher.pm") or die "Could not read Watcher.pm: $!";
+        local $/;
+        <$in>;
+    };
+    $src =~ s/^(package DBIx::QuickDB::Watcher;)/$1\nBEGIN { if (my \$f = \$ENV{QDB_DECOY_MARKER}) { open(my \$m, '>', \$f) and close(\$m) } }/m
+        or die "Could not inject the decoy marker";
+
+    open(my $out, '>', "$b/lib/DBIx/QuickDB/Watcher.pm") or die "Could not write decoy: $!";
+    print $out $src;
+    close($out);
+
+    my $script = join('; ',
+        'use QDB::FakeDriver',
+        'use DBIx::QuickDB::Watcher',
+        'chdir($ARGV[1]) or die "chdir: $!"',
+        'my $db = QDB::FakeDriver->new(dir => $ARGV[0], exit_code => 0, cleanup => 0, autostart => 0)',
+        'eval { $db->start; 1 }',
+        'print "CHILD_DONE\n"',
+    );
+
+    # Relative -I on purpose: that is what makes %INC relative too.
+    my $got = `cd '$a' && QDB_DECOY_MARKER='$mark' QDB_START_TIMEOUT=5 $^X -Ilib -Itlib -e '$script' '$ddir' '$b' 2>&1`;
+
+    like($got, qr/CHILD_DONE/, "The child ran to completion");
+    ok(!-e $mark, "A chdir after load does not make the watcher pick up a decoy")
+        or diag("Decoy loaded after chdir -- a relative \@INC entry was forwarded verbatim.\nChild output:\n$got");
 };
 
 done_testing;

@@ -147,11 +147,11 @@ subtest missing_child_is_not_reported_collected => sub {
     my $file = DBIx::QuickDB::Watcher->server_exit_status_file($sdir);
 
     # A pid that is not our child: waitpid returns -1. That does NOT prove the
-    # server is dead -- a SIGCHLD disposition of IGNORE in the owning
-    # application is inherited across fork and preserved across exec, and makes
-    # the kernel auto-reap the server behind the watcher's back. Reporting it
-    # collected would make teardown skip the kill and orphan a LIVE server
-    # holding the data dir, so only a real reap counts.
+    # server is dead -- an inherited SIGCHLD disposition of IGNORE makes the
+    # kernel auto-reap the server behind the watcher's back, and this is the
+    # result the watcher then sees. Reporting it collected would make teardown
+    # skip the kill and orphan a LIVE server holding the data dir, so only a
+    # real reap counts.
     ok(!DBIx::QuickDB::Watcher->_reap_server($$, $sdir), "Non-child pid is NOT reported collected");
     ok(!-f $file, "No status invented for a pid whose status we cannot read");
 };
@@ -270,6 +270,49 @@ subtest watch_loop_records_a_signalled_server => sub {
 
     ok(!$ok, "start() failed for a server killed by a signal");
     like($err, qr/killed by signal 6/, "Decoded the terminating signal rather than an exit value");
+};
+
+subtest watcher_owns_child_reaping_regardless_of_the_caller => sub {
+    # watch() takes SIGCHLD back to DEFAULT before spawning, so the server is
+    # forked by a process that will reap it rather than one whose inherited
+    # disposition lets the kernel collect it first. Deleting that one line left
+    # the entire suite green, so this pins it.
+    #
+    # The check reads the disposition the SERVER was handed, which is the
+    # watcher's at fork time. That needs a /bin/sh server: perl resets SIGCHLD
+    # at interpreter startup and so could never report what it inherited.
+    skip_all "Needs /proc/self/status to read the inherited signal mask"
+        unless -r '/proc/self/status';
+
+    my $dir  = tempdir(CLEANUP => 1);
+    my $out  = "$dir/siginfo";
+
+    local $ENV{QDB_START_TIMEOUT} = 5;
+    local $SIG{CHLD} = 'IGNORE';    # the hostile disposition to inherit
+
+    my $db = QDB::FakeDriver->new(
+        dir          => $dir,
+        shell_script => "grep ^SigIgn: /proc/self/status > '$out'; exit 0",
+        cleanup      => 0,
+        autostart    => 0,
+    );
+
+    eval { $db->start; 1 };    # fails: no socket is ever created
+
+    ok(-f $out, "The server recorded the signal mask it was handed") or return;
+
+    open(my $fh, '<', $out) or die "Could not read '$out': $!";
+    chomp(my $line = <$fh> // '');
+    close($fh);
+
+    my ($hex) = $line =~ m/SigIgn:\s*([0-9a-fA-F]+)/;
+    ok(defined $hex, "Parsed SigIgn from '$line'") or return;
+
+    # SIGCHLD is 17 on Linux, so bit 16 of the ignored-signal mask.
+    my $chld_bit = hex($hex) & (1 << 16);
+
+    is($chld_bit, 0, "The server was spawned with SIGCHLD NOT ignored, so the watcher can reap it")
+        or diag("SigIgn=$hex -- the watcher passed on the caller's ignored SIGCHLD, so the kernel will reap the server and no exit status can ever be recorded");
 };
 
 subtest vanished_server_does_not_block_data_dir_cleanup => sub {

@@ -8,6 +8,7 @@ use DBIx::QuickDB::Util::HashBase qw{
     <exit_code
     <run_seconds
     <start_script
+    <shell_script
 };
 
 # A driver with no database behind it, used to drive the REAL watcher and the
@@ -33,6 +34,12 @@ sub socket {
 
 sub start_command {
     my $self = shift;
+
+    # A /bin/sh server rather than a perl one. That matters for exactly one
+    # test: perl resets SIGCHLD to its default at interpreter startup, so a perl
+    # server can never report the disposition the watcher handed it, while sh
+    # passes it straight through.
+    return ('/bin/sh', '-c', $self->{+SHELL_SCRIPT}) if defined $self->{+SHELL_SCRIPT};
 
     return ($^X, '-e', $self->{+START_SCRIPT}) if defined $self->{+START_SCRIPT};
 
