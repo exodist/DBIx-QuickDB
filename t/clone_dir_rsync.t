@@ -2,6 +2,7 @@ use strict;
 use warnings;
 
 use Test2::V0;
+use POSIX();
 use File::Temp qw/tempdir/;
 use File::Path qw/make_path/;
 use Cwd qw/abs_path/;
@@ -56,6 +57,60 @@ SH
 close($fh);
 chmod(0755, "$bin/rsync") or die "Could not chmod fake rsync: $!";
 
+# The whole file depends on running a script out of the temp dir, which a TMPDIR
+# mounted noexec forbids -- a common hardening setting, and common for a
+# container's --tmpfs /tmp. The mode bits still say executable there, so -x is no
+# help; only trying it tells us. Skip rather than report the resulting
+# "could not execute (Permission denied)" as though the retry logic were broken.
+{
+    local $ENV{FAKE_RSYNC_LOG}  = "$tmp/probe-log";
+    local $ENV{FAKE_RSYNC_EXIT} = 0;
+
+    my $pid = fork();
+    die "Could not fork: $!" unless defined $pid;
+
+    unless ($pid) {
+        # Quiet: the probe is allowed to fail, and both the stub's own stderr
+        # and perl's "Can't exec" warning would otherwise land in the TAP
+        # stream ahead of the skip.
+        open(STDOUT, '>', '/dev/null');
+        open(STDERR, '>', '/dev/null');
+        no warnings 'exec';
+        exec("$bin/rsync");
+        POSIX::_exit(127);
+    }
+
+    waitpid($pid, 0);
+
+    plan skip_all => "Cannot execute a script from the temp dir (noexec TMPDIR?)" if $?;
+}
+
+# Run a child perl with its stderr merged into stdout, and WITHOUT a shell.
+#
+# These used to be backticks with the paths interpolated into single-quoted
+# shell words. Quoting is not enough: a build directory, TMPDIR or $^X
+# containing a single quote closes the quote and the command is mis-parsed --
+# reproduced with a directory named "qu'ote". The list form of exec never
+# involves /bin/sh at all, so no character in any path can change how the
+# command is read.
+sub run_perl {
+    my (@args) = @_;
+
+    my $pid = open(my $fh, '-|');
+    die "Could not fork: $!" unless defined $pid;
+
+    unless ($pid) {
+        open(STDERR, '>&', \*STDOUT);
+        exec($^X, @args);
+        die "Could not exec $^X: $!";
+    }
+
+    my $out = do { local $/; <$fh> };
+    close($fh);
+
+    return defined($out) ? $out : '';
+}
+
 # Run clone_dir in a child whose PATH finds the fake rsync first. Returns
 # ($stdout_plus_stderr, $call_count).
 sub run_clone {
@@ -73,10 +128,7 @@ sub run_clone {
     local $ENV{FAKE_RSYNC_OK_AFTER} = $params{ok_after} // '';
     local $ENV{PATH}                = "$bin:$ENV{PATH}";
 
-    # $^X is quoted like every other interpolation here: an unquoted one is
-    # word-split by the shell, so a perl installed under a path containing a
-    # space fails the whole file.
-    my $out = `'$^X' -I'$libdir' -e '$script' '$tmp/src' '$tmp/dest' 2>&1`;
+    my $out = run_perl("-I$libdir", '-e', $script, "$tmp/src", "$tmp/dest");
 
     my $count = 0;
     if (open(my $lfh, '<', $log)) {
@@ -139,7 +191,7 @@ subtest closed_stderr_still_copies => sub {
         . ' my $e = $@; open(STDERR, ">&", \*STDOUT);'
         . ' print $ok ? "COPY_OK\n" : "COPY_DIED: $e\n";';
 
-    my $out = `'$^X' -I'$libdir' -e '$script' '$tmp/src' '$dest' 2>&1`;
+    my $out = run_perl("-I$libdir", '-e', $script, "$tmp/src", $dest);
 
     like($out, qr/COPY_OK/, "clone_dir still copies when the caller has closed STDERR");
     ok(-f "$dest/afile", "The file really was copied");

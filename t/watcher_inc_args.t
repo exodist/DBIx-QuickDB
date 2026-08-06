@@ -16,6 +16,39 @@ use DBIx::QuickDB::Watcher;
 # lib/DBIx/QuickDB/Watcher.pm silently ran a DIFFERENT version of the component
 # that owns teardown. It now forwards the parent's own resolution instead.
 
+# Run a child perl in a given directory, with extra env, stderr merged into
+# stdout, and WITHOUT a shell.
+#
+# These used to be backticks of the form `cd '$dir' && VAR='$x' '$^X' ...`.
+# Quoting the interpolations is not enough: a build directory, TMPDIR or $^X
+# containing a single quote closes the quote and the command is mis-parsed --
+# reproduced with a directory named "qu'ote". Forking and using the list form of
+# exec removes /bin/sh from the picture entirely, so no character in any path
+# can change how the command is read, and the chdir becomes a real chdir rather
+# than a shell builtin.
+sub run_perl {
+    my (%params) = @_;
+
+    my $pid = open(my $fh, '-|');
+    die "Could not fork: $!" unless defined $pid;
+
+    unless ($pid) {
+        if (my $dir = $params{cwd}) { chdir($dir) or die "Could not chdir to '$dir': $!" }
+
+        my $env = $params{env} || {};
+        $ENV{$_} = $env->{$_} for keys %$env;
+
+        open(STDERR, '>&', \*STDOUT);
+        exec($^X, @{$params{args}});
+        die "Could not exec $^X: $!";
+    }
+
+    my $out = do { local $/; <$fh> };
+    close($fh);
+
+    return defined($out) ? $out : '';
+}
+
 my $tmp  = tempdir(CLEANUP => 1);
 my $root = "$tmp/fakeroot";
 make_path("$root/DBIx/QuickDB");
@@ -186,7 +219,11 @@ subtest decoy_lib_in_cwd_is_not_loaded => sub {
         'print "CHILD_DONE\n"',
     );
 
-    my $got = `cd '$cwd' && QDB_DECOY_MARKER='$mark' QDB_START_TIMEOUT=5 '$^X' -I'$real_lib' -I'$test_lib' -e '$script' '$ddir' 2>&1`;
+    my $got = run_perl(
+        cwd  => $cwd,
+        env  => {QDB_DECOY_MARKER => $mark, QDB_START_TIMEOUT => 5},
+        args => ["-I$real_lib", "-I$test_lib", '-e', $script, $ddir],
+    );
 
     like($got, qr/CHILD_DONE/, "The child ran to completion");
     ok(!-e $mark, "The watcher did NOT load the decoy Watcher.pm sitting in its CWD")
@@ -247,7 +284,11 @@ subtest chdir_after_load_does_not_reach_a_decoy => sub {
     );
 
     # Relative -I on purpose: that is what makes %INC relative too.
-    my $got = `cd '$a' && QDB_DECOY_MARKER='$mark' QDB_START_TIMEOUT=5 '$^X' -Ilib -Itlib -e '$script' '$ddir' '$b' 2>&1`;
+    my $got = run_perl(
+        cwd  => $a,
+        env  => {QDB_DECOY_MARKER => $mark, QDB_START_TIMEOUT => 5},
+        args => ['-Ilib', '-Itlib', '-e', $script, $ddir, $b],
+    );
 
     like($got, qr/CHILD_DONE/, "The child ran to completion");
     ok(!-e $mark, "A chdir after load does not make the watcher pick up a decoy")
