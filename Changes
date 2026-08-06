@@ -70,12 +70,15 @@
       That resolved against the current working directory, so a process whose
       CWD contained lib/DBIx/QuickDB/Watcher.pm ran a different version of the
       watcher than the process that spawned it. The parent's own resolution is
-      now forwarded instead, as absolute paths, with the directory this module
-      was loaded from resolved at load time. Both `prove -Ilib` and
-      `use lib 'lib'` put RELATIVE entries in @INC, so forwarding them as they
-      stand, or resolving them when a database is started rather than when the
-      module was loaded, would leave the same skew for any application that
-      chdirs in between.
+      now forwarded instead, with the directory this module was loaded from
+      resolved at LOAD time. That timing is the fix: both `prove -Ilib` and
+      `use lib 'lib'` put relative entries in @INC, so %INC comes back relative
+      too, and resolving it when a database is started rather than when the
+      module was loaded would resolve it against the wrong directory for any
+      application that chdirs in between. The remaining @INC entries are
+      forwarded as absolute paths, which is hygiene rather than part of the
+      fix -- the watcher shares the caller's cwd, so they would resolve the
+      same either way.
     - Watcher teardown failures now report their reason. The handler warned $@
       from inside an eval block, which clears $@ on entry, so every teardown
       failure reached the operator as a bare "Warning: something's wrong".

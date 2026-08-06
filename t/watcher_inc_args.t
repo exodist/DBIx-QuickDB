@@ -208,8 +208,9 @@ subtest decoy_lib_in_cwd_is_not_loaded => sub {
 
 subtest chdir_after_load_does_not_reach_a_decoy => sub {
     # The parent loads through a RELATIVE @INC entry (what prove -Ilib gives)
-    # and only then chdirs somewhere holding its own Watcher.pm. Forwarding
-    # that entry verbatim would resolve it against the new cwd.
+    # and only then chdirs somewhere holding its own Watcher.pm. Resolving
+    # %INC at spawn time rather than at load time would resolve it against the
+    # new cwd and reach that decoy.
     skip_all "Needs the Unix watcher (no POSIX signals on $^O)" if $^O eq 'MSWin32';
 
     my $real_lib = abs_path('lib');
@@ -258,7 +259,7 @@ subtest chdir_after_load_does_not_reach_a_decoy => sub {
 
     like($got, qr/CHILD_DONE/, "The child ran to completion");
     ok(!-e $mark, "A chdir after load does not make the watcher pick up a decoy")
-        or diag("Decoy loaded after chdir -- a relative \@INC entry was forwarded verbatim.\nChild output:\n$got");
+        or diag("Decoy loaded after chdir -- the load-from directory was resolved at spawn time rather than at load time.\nChild output:\n$got");
 };
 
 done_testing;
