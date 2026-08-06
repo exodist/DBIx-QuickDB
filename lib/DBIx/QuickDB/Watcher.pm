@@ -527,9 +527,8 @@ sub _watcher_kill {
     # the data-dir removal below it -- so the disposable directory leaks. That
     # is reachable whenever something outside this process collected the server
     # (an inherited SIGCHLD => IGNORE auto-reap, say), and it leaked on master
-    # too. Only ESRCH is forgiven: any other failure (EPERM, notably, which
-    # would mean the pid now belongs to someone else) still dies rather than
-    # pretending the server is gone.
+    # too. Neither branch below dies, for that reason; they differ in whether
+    # the operator hears about it.
     unless (kill($sig, $pid)) {
         my $err = $!;
 

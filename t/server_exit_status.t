@@ -281,8 +281,12 @@ subtest watcher_owns_child_reaping_regardless_of_the_caller => sub {
     # The check reads the disposition the SERVER was handed, which is the
     # watcher's at fork time. That needs a /bin/sh server: perl resets SIGCHLD
     # at interpreter startup and so could never report what it inherited.
-    skip_all "Needs /proc/self/status to read the inherited signal mask"
-        unless -r '/proc/self/status';
+    # Linux specifically, not merely "a readable /proc/self/status": other
+    # procfs implementations (FreeBSD, NetBSD, Solaris) expose that path in a
+    # different format with no SigIgn: line, where the grep below would write an
+    # empty file and the parse would fail instead of skipping.
+    skip_all "Needs Linux /proc/self/status to read the inherited signal mask"
+        unless $^O eq 'linux' && -r '/proc/self/status';
 
     my $dir  = tempdir(CLEANUP => 1);
     my $out  = "$dir/siginfo";

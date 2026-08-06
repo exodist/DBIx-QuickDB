@@ -41,6 +41,19 @@ concurrency, and wrap in a timeout so a hung server cannot stall a run
 
     timeout 600 env AUTHOR_TESTING=1 prove -Ilib -r t -j16
 
+Before handing back anything that touches how modules are LOADED -- `@INC`,
+`%INC`, `require`, re-exec, or a test that asserts on a module's path -- also
+run the release path once:
+
+    perl Makefile.PL && make && timeout 900 env AUTHOR_TESTING=1 make test
+
+`prove -Ilib` puts `./lib` first in `@INC`; `make test` loads from `blib/lib`,
+which is what CPAN clients, CPAN Testers and `dzil release` do. A test that
+hardcodes `lib` passes the first and fails the second, so the dev command
+structurally cannot see that class of bug. This has bitten once already: a test
+asserting `abs_path('lib')` was green through nine review rounds and would have
+failed every CPAN Testers report.
+
 Without `AUTHOR_TESTING` the suite only exercises the system-installed
 database servers. With it, the test helpers also scan `~/dbs/*/bin` for
 developer installs of MariaDB/MySQL/Percona/PostgreSQL and run every

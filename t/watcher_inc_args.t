@@ -4,6 +4,7 @@ use warnings;
 use Test2::V0;
 use File::Temp qw/tempdir/;
 use File::Path qw/make_path/;
+use File::Spec();
 use Cwd qw/abs_path/;
 
 use DBIx::QuickDB::Watcher;
@@ -116,9 +117,21 @@ subtest real_process_resolution => sub {
     # state. Every arg must be a real -I of a plain string.
     my @args = DBIx::QuickDB::Watcher::_watcher_inc_args();
 
-    my $real = abs_path('lib');
-    is($args[0], "-I$real", "The load-time capture resolves to this checkout's lib, absolutely")
-        if $real && $INC{'DBIx/QuickDB/Watcher.pm'};
+    # Assert the PROPERTY, never a particular directory. This ran as
+    # is($args[0], "-I" . abs_path('lib')), which holds only when the module was
+    # loaded from ./lib -- true under the documented `prove -Ilib`, false under
+    # `make test`, where it comes from blib/lib. That made the whole
+    # distribution fail its own release testing and every CPAN Testers run,
+    # while looking fine in development.
+    if (defined $args[0]) {
+        my ($dir) = $args[0] =~ m/\A-I(.*)\z/s;
+
+        ok(File::Spec->file_name_is_absolute($dir), "The load-time capture is an absolute path")
+            or diag("got '$dir' -- a relative path would re-resolve against the watcher's cwd");
+
+        ok(-f "$dir/DBIx/QuickDB/Watcher.pm", "It really is the directory this module was loaded from")
+            or diag("'$dir' does not contain DBIx/QuickDB/Watcher.pm");
+    }
 
     ok(@args, "Produced some -I arguments");
     ok(!(grep { !m/^-I/ } @args), "Every argument is an -I flag");
@@ -134,15 +147,19 @@ subtest decoy_lib_in_cwd_is_not_loaded => sub {
     # while the real module is loaded from elsewhere. The decoy is a working copy
     # that marks the filesystem when loaded, so a false negative cannot masquerade
     # as a clean teardown.
-    return if $^O eq 'MSWin32';    # needs the Unix watcher
+    # skip_all, not a bare return: returning from a subtest without asserting
+    # anything leaves it at "1..0", which Test2 reports as a FAILURE, so every
+    # Windows smoker would have failed here.
+    skip_all "Needs the Unix watcher (no POSIX signals on $^O)" if $^O eq 'MSWin32';
 
     my $real_lib = abs_path('lib');
     my $test_lib = abs_path('t/lib');
 
-    unless ($real_lib && $test_lib && -d $real_lib && -d $test_lib) {
-        skip "Cannot locate lib/ and t/lib from this cwd", 2;
-        return;
-    }
+    # skip_all rather than skip: Test2's skip ends with "last SKIP", and with no
+    # enclosing SKIP: label inside a subtest sub that throws, which the subtest
+    # catches and reports as a failure.
+    skip_all "Cannot locate lib/ and t/lib from this cwd"
+        unless $real_lib && $test_lib && -d $real_lib && -d $test_lib;
 
     my $cwd  = tempdir(CLEANUP => 1);
     my $mark = "$cwd/DECOY-WAS-LOADED";
@@ -182,15 +199,19 @@ subtest chdir_after_load_does_not_reach_a_decoy => sub {
     # `prove -Ilib` and `use lib 'lib'` give you), and only then chdirs somewhere
     # that has its own lib/DBIx/QuickDB/Watcher.pm. Forwarding 'lib' verbatim
     # would resolve it against the new cwd and silently run the decoy.
-    return if $^O eq 'MSWin32';    # needs the Unix watcher
+    # skip_all, not a bare return: returning from a subtest without asserting
+    # anything leaves it at "1..0", which Test2 reports as a FAILURE, so every
+    # Windows smoker would have failed here.
+    skip_all "Needs the Unix watcher (no POSIX signals on $^O)" if $^O eq 'MSWin32';
 
     my $real_lib = abs_path('lib');
     my $test_lib = abs_path('t/lib');
 
-    unless ($real_lib && $test_lib && -d $real_lib && -d $test_lib) {
-        skip "Cannot locate lib/ and t/lib from this cwd", 2;
-        return;
-    }
+    # skip_all rather than skip: Test2's skip ends with "last SKIP", and with no
+    # enclosing SKIP: label inside a subtest sub that throws, which the subtest
+    # catches and reports as a failure.
+    skip_all "Cannot locate lib/ and t/lib from this cwd"
+        unless $real_lib && $test_lib && -d $real_lib && -d $test_lib;
 
     # A: real modules, reachable relatively. B: the decoy, chdir'd into later.
     my $a    = tempdir(CLEANUP => 1);
@@ -199,8 +220,10 @@ subtest chdir_after_load_does_not_reach_a_decoy => sub {
     my $ddir = "$b/db";
     make_path("$b/lib/DBIx/QuickDB", $ddir);
 
-    symlink($real_lib, "$a/lib") or skip "Cannot symlink (needed to make lib/ relative)", 2 and return;
-    symlink($test_lib, "$a/tlib") or skip "Cannot symlink", 2 and return;
+    # "or skip ..., 2 and return" parsed as "or (skip(...) and return)", and the
+    # return was dead code because skip never returns -- it threw instead.
+    skip_all "Cannot symlink (needed to make lib/ reachable relatively)"
+        unless symlink($real_lib, "$a/lib") && symlink($test_lib, "$a/tlib");
 
     my $src = do {
         open(my $in, '<', "$real_lib/DBIx/QuickDB/Watcher.pm") or die "Could not read Watcher.pm: $!";

@@ -53,8 +53,9 @@
       _watcher_kill die; that died out of the watch loop, which exited without
       reaching the data-dir removal, so a disposable directory was left behind.
       ESRCH is now treated as the work already being done and teardown proceeds
-      to cleanup, while any other kill failure (EPERM, which would mean the pid
-      now belongs to someone else) still raises.
+      to cleanup. Any other kill failure (EPERM, which would mean the pid now
+      belongs to someone else) warns and also proceeds, since dying there is
+      what leaked the directory in the first place.
     - The watcher now resets SIGCHLD to its default before spawning the server,
       instead of inheriting the application's disposition across the fork. With
       SIGCHLD ignored the kernel reaps the server itself, so no exit status
