@@ -83,24 +83,28 @@ failed every CPAN Testers report.
 
 **Run the two paths one at a time, never concurrently.** Each fans out to
 roughly `-j` × `QDB_INSTALL_JOBS` database servers, so two full suites at once
-is ~128 servers and has OOM'd this machine. On a loaded box, or when anything
-else is running, cut the fan-out and cap the run:
+is ~128 servers, and that is what OOM'd this machine. Sequencing them is the
+whole mitigation. On a loaded box lower the fan-out (`QDB_INSTALL_JOBS=2` with
+`-j4` costs ~103s against ~46s at `-j16`).
 
-    systemd-run --user --scope -p MemoryHigh=16G -p MemoryMax=32G \
-        timeout 900 env AUTHOR_TESTING=1 QDB_INSTALL_JOBS=2 prove -Ilib -r t -j4
+**Data dirs live in `/tmp`, which is tmpfs -- RAM, deliberately, because it is
+what makes the suite fast.** Two consequences:
 
-`MemoryHigh` throttles and reclaims; `MemoryMax` is the backstop that makes a
-runaway die inside its own cgroup rather than taking the machine with it. About
-116s at `-j4`, against ~46s at `-j16`.
+- **Do not move `TMPDIR` off tmpfs.** Measured: on disk the suite went from
+  ~103s to past a 900s timeout. Do not hammer the disk to save memory that is
+  not actually scarce.
+- **Do not wrap runs in a memory cgroup cap.** `MemoryMax` counts tmpfs pages,
+  so it caps the tests' *storage*, not their processes. `MemoryMax=12G` was
+  tried and the kernel OOM-killed `mysqld` mid-run; it presents as an ordinary
+  test failure, and only `journalctl --user | grep oom-kill` identifies it.
 
-Do not tighten those numbers without measuring. The suite really does touch
-**16G of cgroup-accounted memory and ~1.8G of swap** at `-j4`: the accounting
-includes page cache and shmem, not just RSS, so process RSS (3.9GB across 85
-servers) badly understates it. A `MemoryMax=12G` with `MemorySwapMax=0` was
-tried and the kernel OOM-killed `mysqld` mid-run -- which presents as a test
-failure until you check `journalctl --user` for `result 'oom-kill'`. A tighter
-hard limit is not a safer one; sequencing the runs is what prevents the
-machine-wide OOM.
+**After any crashed or killed run, sweep the debris.** That is the real memory
+sink: a run that dies never cleans up, and its data dirs stay resident in RAM
+for every later run to work around. 644 abandoned dirs holding 19G were found
+after one crash -- an otherwise-healthy suite peaks around 16G and returns
+`/tmp` to a few hundred MB when it exits normally. Look for QuickDB fingerprints
+(`server-exit-status`, `*.READY`, `my.cfg`, `data/`, `cmd-log-*`, `DB-QUICK*`)
+before deleting, and check `df -h /tmp` when a run behaves strangely.
 
 **Only whoever is making the change runs the suite.** Reviewers assume it
 passes — the implementer verifies before handing work over. A reviewer who
