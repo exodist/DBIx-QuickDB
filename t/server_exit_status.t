@@ -289,8 +289,11 @@ subtest watcher_owns_child_reaping_regardless_of_the_caller => sub {
 # Removing a disposable data dir is a goal in its own right, not a reward for a
 # successful kill: a dir that outlives the process that asked for it is the
 # failure the watcher exists to prevent. A server that cannot be signalled at
-# all is already pathological, and its dir must still go. Driven through the
-# PUBLIC teardown paths, since those are what a consumer actually calls.
+# all is already pathological, and its dir must still go.
+#
+# The eliminate case pins a leak the TERM path really had. The fast_eliminate
+# case pins policy rather than a past leak -- master already removed the dir
+# there on a kill failure -- so it guards against the gate being reintroduced.
 for my $case (
     {name => 'eliminate',      method => 'eliminate',      args => {stop_signal      => 999}},
     {name => 'fast_eliminate', method => 'fast_eliminate', args => {fast_stop_signal => 999, fast_destroy => 1}},
@@ -316,12 +319,10 @@ for my $case (
         my $spid    = $watcher ? $watcher->server_pid : 0;
         ok($spid, "Got a server pid") or return;
 
-        # Checked at the WATCHER, before the driver is destroyed. Driver
-        # teardown calls cleanup() as its own fallback, which removes the dir
-        # regardless -- so asserting after DESTROY cannot tell which of the two
-        # did it, and passes even with the watcher's removal gated off. The
-        # watcher is the only cleanup there is when an owner exits without
-        # running destructors.
+        # Checked at the WATCHER, before the driver is destroyed: the driver
+        # calls cleanup() as its own fallback, so asserting after DESTROY
+        # passes even with the watcher's removal gated off. When an owner
+        # exits without running destructors the watcher is the only cleanup.
         my $method = $case->{method};
         $watcher->$method;
 
@@ -343,61 +344,66 @@ for my $case (
     };
 }
 
-subtest reap_proof_survives_the_dir_it_was_written_in => sub {
-    # The watch loop records its reap inside the data dir, and disposable
-    # teardown then deletes that dir. The result has to be latched before the
-    # signal that triggers that teardown, or wait() loses the proof and probes
-    # the stored pid instead -- which, for a server reaped long before its owner
-    # was destroyed, may name an unrelated live process by then. That costs the
-    # full stop timeout and warns about a server reaped ages ago.
-    #
-    # Driven through eliminate(), not the latch helper and not stop(): calling
-    # the helper would pass with nothing wired to it, and stop() sends SIGINT,
-    # which never reaches the removal this is about.
-    local $ENV{QDB_STOP_GRACE} = 1;
+# Both signals that lead to the removal. eliminate() alone left the latch on
+# fast_eliminate() -- the path destroy_quietly takes -- free to be deleted with
+# the whole suite still green.
+for my $method (qw/eliminate fast_eliminate/) {
+    subtest "reap_proof_survives_the_dir_it_was_written_in_via_$method" => sub {
+        # The watch loop records its reap inside the data dir, and disposable
+        # teardown then deletes that dir. The result has to be latched before
+        # the signal that triggers that teardown, or wait() loses the proof and
+        # probes the stored pid instead -- which, for a server reaped long
+        # before its owner was destroyed, may name an unrelated live process by
+        # then. That costs the full stop timeout and warns about a server
+        # reaped ages ago.
+        #
+        # Driven through the public signal, not the latch helper: calling the
+        # helper would pass with nothing wired to it.
+        local $ENV{QDB_STOP_GRACE} = 1;
 
-    my $sdir = tempdir(CLEANUP => 1);
+        my $sdir = tempdir(CLEANUP => 1);
 
-    open(my $sfh, '>', DBIx::QuickDB::Watcher->server_exit_status_file($sdir))
-        or die "Could not write status: $!";
-    print $sfh "0\n";
-    close($sfh);
+        open(my $sfh, '>', DBIx::QuickDB::Watcher->server_exit_status_file($sdir))
+            or die "Could not write status: $!";
+        print $sfh "0\n";
+        close($sfh);
 
-    # Stands in for a watcher that has not exited yet, and for a server pid that
-    # has since been recycled to something unrelated and alive.
-    my $fake_watcher = fork();
-    die "Could not fork: $!" unless defined $fake_watcher;
-    if (!$fake_watcher) { $SIG{TERM} = 'IGNORE'; sleep 60; POSIX::_exit(0) }
+        # Stands in for a watcher that has not exited yet, and for a server pid
+        # since recycled to something unrelated and alive.
+        my $fake_watcher = fork();
+        die "Could not fork: $!" unless defined $fake_watcher;
+        if (!$fake_watcher) { $SIG{TERM} = 'IGNORE'; $SIG{USR1} = 'IGNORE'; sleep 60; POSIX::_exit(0) }
 
-    my $decoy_server = fork();
-    die "Could not fork: $!" unless defined $decoy_server;
-    if (!$decoy_server) { sleep 60; POSIX::_exit(0) }
+        my $decoy_server = fork();
+        die "Could not fork: $!" unless defined $decoy_server;
+        if (!$decoy_server) { sleep 60; POSIX::_exit(0) }
 
-    my $watcher = bless {
-        DBIx::QuickDB::Watcher::DATA_DIR()    => $sdir,
-        DBIx::QuickDB::Watcher::MASTER_PID()  => $$,
-        DBIx::QuickDB::Watcher::SERVER_PID()  => $decoy_server,
-        DBIx::QuickDB::Watcher::WATCHER_PID() => $fake_watcher,
-    }, 'DBIx::QuickDB::Watcher';
+        my $watcher = bless {
+            DBIx::QuickDB::Watcher::DATA_DIR()    => $sdir,
+            DBIx::QuickDB::Watcher::MASTER_PID()  => $$,
+            DBIx::QuickDB::Watcher::SERVER_PID()  => $decoy_server,
+            DBIx::QuickDB::Watcher::WATCHER_PID() => $fake_watcher,
+        }, 'DBIx::QuickDB::Watcher';
 
-    $watcher->eliminate();
+        $watcher->$method;
 
-    ok($watcher->server_reaped, "eliminate() latched the reap before the dir could be removed");
+        ok($watcher->server_reaped, "$method() latched the reap before the dir could be removed");
 
-    remove_tree($sdir);    # disposable cleanup takes the proof with it
+        remove_tree($sdir);    # disposable cleanup takes the proof with it
 
-    kill('KILL', $fake_watcher);
-    waitpid($fake_watcher, 0);
+        kill('KILL', $fake_watcher);
+        waitpid($fake_watcher, 0);
 
-    my $start = time;
-    $watcher->wait();
-    my $took = time - $start;
+        my $start = time;
+        $watcher->wait();
+        my $took = time - $start;
 
-    ok($took < 1, "wait() returned at once rather than probing a recycled pid");
+        ok($took < 1, "wait() returned at once rather than probing a recycled pid");
 
-    kill('KILL', $decoy_server);
-    waitpid($decoy_server, 0);
-};
+        kill('KILL', $decoy_server);
+        waitpid($decoy_server, 0);
+    };
+}
 
 subtest reusable_data_dir_is_never_removed => sub {
     # The other side of the boundary. A cleanup => 0 dir is somebody's template

@@ -78,8 +78,9 @@ subtest relative_entries_are_absolutized => sub {
 
     my @args = DBIx::QuickDB::Watcher::_watcher_inc_args($root);
 
-    # Resolved here, where the cwd is still the one the entry was meant against.
-    # Forwarded verbatim it would re-resolve against the watcher's cwd.
+    # Hygiene, not a guarantee: the watcher shares the caller's cwd, so a
+    # relative entry would resolve the same forwarded verbatim. What pins the
+    # module is $LOADED_FROM coming first, covered by the decoy subtests.
     my $abs = abs_path('lib');
 
     ok(!(grep { $_ eq '-Ilib' } @args), "The relative entry is not forwarded verbatim");

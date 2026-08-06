@@ -127,8 +127,9 @@ sub _watcher_inc_args {
     # @INC hooks (refs) cannot be expressed as -I.
     push @dirs => grep { !ref($_) && defined($_) && length($_) } @INC;
 
-    # Absolutize: a relative entry would otherwise re-resolve against the
-    # watcher's cwd. Entries that do not resolve are passed through as-is.
+    # Absolutizing the rest is hygiene only -- this runs in the forked watcher,
+    # which shares the caller's cwd, so a relative entry would resolve the same
+    # either way. $LOADED_FROM above is what actually pins the module.
     my (@out, %seen);
     for my $dir (@dirs) {
         my $abs = abs_path($dir);

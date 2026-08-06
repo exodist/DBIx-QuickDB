@@ -53,10 +53,10 @@
       cannot stop the server. Removing that directory is a goal in its own
       right, not a reward for a successful kill -- a directory that outlives the
       process which asked for the database is the failure the watcher exists to
-      prevent. Previously any failure in the kill path (kill() returning ESRCH
-      for a vanished pid, a server that would not exit even for SIGKILL, or a
-      reap that came back unexpectedly) died out of the watch loop before the
-      removal ran, and the directory was left behind. The kill is now
+      prevent. Previously a failure in the kill path -- kill() returning ESRCH
+      for a vanished pid, or a reap that came back unexpectedly -- died out of
+      the watch loop before the removal ran, and the directory was left
+      behind. The kill is now
       best-effort and reports what went wrong, and the removal happens either
       way. A server that cannot be signalled at all is already pathological; on
       Linux its open handles keep working after the unlink.
