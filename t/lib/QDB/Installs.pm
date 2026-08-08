@@ -40,22 +40,17 @@ use Importer Importer => 'import';
 our @EXPORT = qw{
     run_per_install qdb_installs contaminate_env
     skip_remaining_on_resource_error is_resource_unavailable
+    resource_unavailable_reason subtest_or_resource_skip
 };
 
-{
-    package QDB::Installs::ResourceUnavailable;
-
-    sub reason { shift->{reason} }
-    sub error  { shift->{error} }
-}
+# Carried in the message: the Pool bodies are loaded with require, and perl
+# rewrites an exception thrown from a file it is loading but keeps its text.
+my $RESOURCE_PREFIX = 'QDB-RESOURCE-UNAVAILABLE: ';
 
 # A skip-all plan is invalid after a test body has already emitted assertions.
 # Pool tests can exhaust host IPC resources partway through, so record one
-# ordinary skip for the unavailable remainder and throw a dedicated sentinel.
-# The per-driver wrapper catches only that sentinel; every other exception
-# still fails the buffered install subtest.  Loading the DBIx test helper is
-# deliberately deferred until this function runs in an install child (see the
-# parent-process loading warning above).
+# ordinary skip for the unavailable remainder and throw. The DBIx test helper
+# loads here rather than at file scope: only an install child may load it.
 sub skip_remaining_on_resource_error {
     my ($err) = @_;
 
@@ -67,12 +62,55 @@ sub skip_remaining_on_resource_error {
     $ctx->skip('remaining Pool checks unavailable', ucfirst($reason));
     $ctx->release;
 
-    die bless {reason => $reason, error => $err}, 'QDB::Installs::ResourceUnavailable';
+    # STDERR because the skip above sits in a buffered subtest that goes on to
+    # pass, so nothing would print it and a smoker report would not say why.
+    print STDERR "Skipping the remaining Pool checks: $reason\n";
+
+    die "$RESOURCE_PREFIX$reason\n";
 }
 
 sub is_resource_unavailable {
     my ($err) = @_;
-    return ref($err) eq 'QDB::Installs::ResourceUnavailable';
+    return defined(resource_unavailable_reason($err)) ? 1 : 0;
+}
+
+sub resource_unavailable_reason {
+    my ($err) = @_;
+    return undef unless defined($err) && !ref($err);
+
+    my ($reason) = $err =~ m/^\Q$RESOURCE_PREFIX\E(.*)$/m;
+    return $reason;
+}
+
+# subtest reports an exception as a failure of that subtest and does not
+# rethrow, which would leave a resource skip looking like a fault and let the
+# rest of the body run. Re-raise it once the subtest has closed.
+#
+# Agent Note: this unwinds one level. A resource skip raised inside a plain
+# nested subtest is swallowed by that subtest; nest with this instead.
+sub subtest_or_resource_skip {
+    my ($name, $code) = @_;
+
+    # Without a context of our own every subtest here reports at this line
+    # rather than at its own call site.
+    my $ctx = context();
+
+    my $unavailable;
+    subtest_buffered(
+        $name => sub {
+            my $ok = eval { $code->(); 1 };
+            return if $ok;
+
+            $unavailable = $@;
+            die $unavailable unless is_resource_unavailable($unavailable);
+        }
+    );
+
+    $ctx->release;
+
+    die $unavailable if defined $unavailable && is_resource_unavailable($unavailable);
+
+    return;
 }
 
 my %MYSQL_FORK = (
