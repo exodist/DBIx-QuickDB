@@ -1,5 +1,8 @@
 {{$NEXT}}
 
+    - Release tarballs no longer carry the internal agent and developer
+      Markdown files or the AI_DOCS directory. README.md still ships.
+
     - Test machinery only, no runtime change: t/watcher_fast_kill.t and
       t/server_exit_status.t no longer fail on a heavily loaded host, whose
       scheduling delays outran timing windows those tests did not need to
