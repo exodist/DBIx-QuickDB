@@ -158,4 +158,5 @@ for an owner decision rather than applied during adoption.
 
 ## Prior rulings
 
-None recorded.
+Recorded in `RULINGS.md`, not here. This file holds declarations and
+shared-rule overrides; a ruling is neither.
