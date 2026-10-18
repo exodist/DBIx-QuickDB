@@ -139,6 +139,12 @@ test lab (`~/systems/lab/README.md`, `sys-lab run openbsd|netbsd`) has these
 raised, so it will not reproduce such a failure; to confirm one, lower them on
 a `--keep` copy and rerun.
 
+### Platforms that do not work yet
+
+`PLATFORM_GAPS.md` lists them (Strawberry, Cygwin MariaDB, distro MySQL builds)
+with symptoms, causes, and how to reproduce each in the owner's lab. Read it
+before working on any of them.
+
 ---
 
 ## Editing the per-install test machinery
