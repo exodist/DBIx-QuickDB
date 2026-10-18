@@ -119,6 +119,26 @@ Two test-only switches:
   path first, so concurrent files blank it under each other's children and mix
   up whose breadcrumbs are whose.
 
+### BSD smoker failures: check SysV semaphores first
+
+A CPAN Testers failure from OpenBSD or NetBSD where PostgreSQL does not start
+(`initdb` or the server dies with "could not create semaphores", often "No
+space left on device") is almost always the OS's System V semaphore limits,
+not a bug here. PostgreSQL, including every throwaway server QuickDB starts,
+takes SysV semaphores, and those systems' defaults are tiny (NetBSD: semmni
+10, semmns 60): one server can exhaust them, and parallel tests always will.
+Do not debug the code for these reports.
+
+The fix is on the smoker's side:
+
+- OpenBSD: `sysctl kern.seminfo.semmni=256 kern.seminfo.semmns=2048`
+- NetBSD: `sysctl -w kern.ipc.semmni=256 kern.ipc.semmns=2048 kern.ipc.semmnu=256`
+
+(add the same lines to `/etc/sysctl.conf` to keep them). The owner's Perl
+test lab (`~/systems/lab/README.md`, `sys-lab run openbsd|netbsd`) has these
+raised, so it will not reproduce such a failure; to confirm one, lower them on
+a `--keep` copy and rerun.
+
 ---
 
 ## Editing the per-install test machinery
