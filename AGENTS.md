@@ -139,11 +139,11 @@ test lab (`~/systems/lab/README.md`, `sys-lab run openbsd|netbsd`) has these
 raised, so it will not reproduce such a failure; to confirm one, lower them on
 a `--keep` copy and rerun.
 
-### Platforms that do not work yet
+### Windows, Cygwin and distro builds
 
-`PLATFORM_GAPS.md` lists them (Strawberry, Cygwin MariaDB, distro MySQL builds)
-with symptoms, causes, and how to reproduce each in the owner's lab. Read it
-before working on any of them.
+`PLATFORM_GAPS.md` records the platform gaps found in the owner's lab: what
+was fixed, why Strawberry Perl stays unsupported for servers, and how to
+reproduce each. Read it before working on any of them.
 
 ---
 

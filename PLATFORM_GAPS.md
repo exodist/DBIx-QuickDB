@@ -1,106 +1,79 @@
-# Platforms where DBIx::QuickDB does not work yet
+# Platform gaps
 
-Task brief for an agent asked to make QuickDB work on these platforms. Found
-2026-10-18 while giving every guest of the owner's Perl test lab PostgreSQL and
-MariaDB binaries for QuickDB (version 0.000065). Nothing here has been fixed.
+Platforms where DBIx::QuickDB servers did not start, found 2026-10-18 while
+giving every guest of the owner's Perl test lab PostgreSQL and MariaDB
+binaries (QuickDB 0.000065). Each was walked with the owner the same day;
+`RULINGS.md` records the two that were decisions. Status as of 0.000066:
 
-Windows is a low-priority platform for this distribution (`RULINGS.md`,
-2026-08-15). This brief exists because the owner asked for it; it does not
-make Windows work a priority. Ask the owner which gaps to take on, and in what
-order, before starting.
+| Gap | Status |
+|---|---|
+| 1. Strawberry Perl (MSWin32): no server can start | **Unsupported by ruling.** Server drivers report not viable; suites skip |
+| 2. Cygwin MariaDB dies at startup | Fixed |
+| 3. Cygwin PostgreSQL needs cygserver | Clear `viable()` reason; cygserver remains the user's job |
+| 4. Cygwin picks native Windows binaries from PATH | Fixed |
+| 5. Distro MySQL builds not recognized | Fixed (ruling: accept them) |
 
-Each gap below is independent. Where a gap is a decision rather than a bug
-(for example, whether QuickDB should support Strawberry at all), stop and ask.
+Windows remains a low-priority platform (`RULINGS.md`, 2026-08-15).
 
 ---
 
-## 1. Strawberry Perl (MSWin32): no server can start
+## 1. Strawberry Perl (MSWin32)
 
-**Symptom.** Every `build_db` for PostgreSQL or MariaDB dies with
-`POSIX::setsid not implemented on this architecture` at
-`lib/DBIx/QuickDB/Watcher.pm` (the `POSIX::setsid()` call in `start`). The
-pseudo-forked child then keeps running the caller's code, so the caller's
-output appears twice, and a second attempt dies with `Did not get watcher
-pid!`. SQLite is unaffected (no watcher). Seen on Strawberry 5.24 through 5.42.
+`Watcher::start` is Unix process control: fork, `setsid`, `setpgrp`,
+double-fork, `POSIX::_exit`. On MSWin32 `setsid` died with `not implemented on
+this architecture`, and the pseudo-forked child kept running the caller's code
+(duplicate output, then `Did not get watcher pid!` on a retry).
 
-**Why.** `Watcher::start` is Unix process management: fork, `setsid`,
-`setpgrp`, double-fork, `POSIX::_exit`. On MSWin32 `fork` is an interpreter
-thread, so none of that works, and the watcher's whole job (own the server's
-lifetime, clean up when the parent dies) needs a different mechanism there.
-The test suite already avoids fork on MSWin32 for its own per-install
-children (it launches a fresh perl; see `AGENTS.md`, "Fan-out and knobs"),
-which is the likely model for a Windows watcher.
+Ruled unsupported (`RULINGS.md`, 2026-10-18). PostgreSQL and the MySQL-family
+drivers return "Starting a ... server is not supported on MSWin32" from
+`viable()` for bootstrap/autostart (`Driver::_watcher_unsupported_reason`), and
+`Watcher->start` croaks before forking. SQLite is unaffected.
 
-**Expect more behind it.** Fixing the watcher alone is not enough:
+If the ruling is ever revisited, support needs more than a Windows watcher:
 
-- MySQL-family configs set `skip_networking` and use a Unix socket. Native
-  Windows MariaDB has no Unix sockets; it needs TCP on 127.0.0.1 (a free port)
-  or a named pipe, and the DSN must follow.
-- The PostgreSQL driver connects through a socket directory
-  (`unix_socket_directories` and `host=<dir>` in `Driver/PostgreSQL.pm`).
-  PostgreSQL 13+ supports Unix-domain sockets on Windows 10+, so this may
-  work as is; verify before switching it to TCP.
-- Stopping a server: signals do not exist; `pg_ctl stop` and
-  `mariadb-admin shutdown` (or `taskkill`) are the tools.
-- `pg_ctl start` called directly from PowerShell never returned in the lab
-  (postgres inherits the output pipe); start it detached.
+- Native Windows MariaDB has no Unix socket: TCP on 127.0.0.1 with a free port,
+  or a named pipe, and the DSN must follow. The config sets `skip_networking`.
+- PostgreSQL 13+ supports Unix-domain sockets on Windows 10+, so the socket
+  directory DSN may work as is; verify first.
+- No signals: stop with `pg_ctl stop`, `mariadb-admin shutdown` or `taskkill`.
+- `pg_ctl start` from PowerShell never returned in the lab (postgres inherits
+  the output pipe); start it detached.
 
-**Decision for the owner first:** support Strawberry (new watcher mechanism,
-TCP everywhere) or document it as unsupported and skip cleanly.
+## 2. Cygwin MariaDB: `Cannot map innodb_buffer_pool_size_max`
 
-## 2. Cygwin: MariaDB dies at startup
+MariaDB 10.11+ reserves address space for the buffer pool maximum, 8T by
+default, which Cygwin cannot map. The base MySQL config now sets
+`loose-innodb_buffer_pool_size_max = 20M` beside the 20M pool. Measured on
+Cygwin 10.11.19: it starts, and a caller-set larger
+`innodb_buffer_pool_size` raises the max with it. MySQL ignores the `loose-`
+option. Callers could always add server options with
+`config => {mysqld => {...}}`; the brief's "no hook" was wrong.
 
-**Symptom.** With Cygwin's MariaDB (10.11.19 tested), the server dies with
-`InnoDB: Cannot map innodb_buffer_pool_size_max=8388608m`. Started by hand,
-it runs once `innodb_buffer_pool_size_max=256M` is set.
+## 3. Cygwin PostgreSQL needs cygserver
 
-**Why.** MariaDB 10.11+ reserves address space for the buffer pool's maximum
-size, and that mapping fails on Cygwin. QuickDB's generated config sets
-`innodb_buffer_pool_size` (20M, in `Driver/MySQL.pm`) but not
-`innodb_buffer_pool_size_max`, and there is no hook for a caller to add a
-server option.
+Without cygserver, `shmget` fails with ENOSYS and `initdb` dies with "could
+not create shared memory segment: Function not implemented". On Cygwin,
+PostgreSQL's `viable()` now probes `shmget` (`_cygwin_has_shm`) and names
+cygserver. Starting it is the user's job. `cygrunsrv -Q` was not used as the
+check: cygserver can run outside the service manager, and the probe tests
+what PostgreSQL actually needs.
 
-**Likely fix.** Set `innodb_buffer_pool_size_max` in the MariaDB config on
-Cygwin (or always, sized to match `innodb_buffer_pool_size`), only for
-servers that know the option: older servers refuse unknown options.
+## 4. Cygwin picked native Windows binaries
 
-## 3. Cygwin: PostgreSQL needs cygserver
+Cygwin inherits the Windows PATH. With `C:\mariadb\bin` first, QuickDB took
+the native server, client and `mariadb-install-db.exe`, which rejects
+`--defaults-file` (the reported `unknown variable defaults-file`). With
+`/usr/sbin` first but the native directory before `/usr/bin`, the installer
+was correctly refused but the client was still native. PostgreSQL had the same
+exposure. Every database binary lookup now goes through
+`DBIx::QuickDB::Util::find_bin`, which skips `/cygdrive` on Cygwin.
 
-**Symptom.** `initdb` fails with `shmget: Function not implemented` unless
-Cygwin's `cygserver` is running. With it running, QuickDB's PostgreSQL driver
-works on Cygwin as is.
+## 5. Distro MySQL builds
 
-**Likely fix.** Not QuickDB's to start. A clear error (or `viable` reporting
-"cygserver is not running") would save users the debugging. Check with
-`cygrunsrv -Q cygserver` or by trying `shmget` once.
-
-## 4. Cygwin: a native install on PATH can be mixed with Cygwin's
-
-**Symptom (observed once, not yet traced through the code).** With native
-Windows MariaDB (`C:\mariadb\bin`) and Cygwin's MariaDB both on PATH, QuickDB
-used Cygwin's `mariadbd` with the native `mariadb-install-db.exe`, which failed
-with `unknown variable defaults-file`. Putting `/usr/sbin` first on PATH
-avoided it.
-
-**Where to look.** `Driver/MariaDB.pm` `provider_info` is meant to stop
-exactly this pairing (helper from the server's own install root). Find why it
-did not here: `.exe` names, `/cygdrive/c/...` paths, or Cygwin's server in
-`/usr/sbin` with its helper in `/usr/bin`.
-
-## 5. Distro MySQL builds are not recognized
-
-**Symptom.** Ubuntu 26.04's MySQL 8.4.11 (`mysql-server-core`) is rejected by
-every MySQL-family driver: "Installed MySQL is not MySQL Community Server",
-"not MariaDB", "not Percona Server".
-
-**Why.** `Driver/MySQLCom.pm` identifies Oracle MySQL by matching its provider
-name in `mysqld -V`. Ubuntu's build prints `Ver 8.4.11-0ubuntu0.26.04.1 for
-Linux on x86_64 ((Ubuntu))`, with no "MySQL Community Server". Debian and
-other distro builds likely look the same.
-
-**Decision for the owner:** recognize distro builds of Oracle MySQL (for
-example: a `-V` line that is not MariaDB or Percona), or keep requiring the
-Oracle build.
+`MySQLCom::verify_provider` required "MySQL Community Server" in `mysqld -V`.
+Ubuntu prints `Ver 8.4.11-0ubuntu0.26.04.1 for Linux on x86_64 ((Ubuntu))`.
+It now accepts any versioned `-V` that is neither MariaDB nor Percona.
+Verified against Ubuntu 26.04's `mysql-server-core` in the lab.
 
 ## Not QuickDB bugs (do not chase)
 
@@ -118,9 +91,8 @@ Oracle build.
 ## Reproducing in the lab
 
 The owner's lab (`~/systems/lab/README.md`) has every platform above with the
-binaries installed, nothing running and no data dir, and DBIx::QuickDB plus
-the drivers in every perl. `sys-lab` copies the current directory into a
-throwaway VM per run, so run it from this checkout:
+binaries installed. `sys-lab` copies the current directory into a throwaway VM
+per run, so run it from this checkout:
 
 ```
 ~/systems/bin/sys-lab run windows --perl 5.42 -- "prove -lr t/Drivers"      # Strawberry
@@ -130,11 +102,12 @@ throwaway VM per run, so run it from this checkout:
 
 - Windows: Strawberry perls 5.24-5.42; native PostgreSQL 18.6 in
   `C:\pgsql\bin` and MariaDB 11.8.9 in `C:\mariadb\bin`, both on the machine
-  PATH. Cygwin perl 5.44 with Cygwin's PostgreSQL 18.6 and MariaDB 10.11.19;
-  each Cygwin login shell starts cygserver and puts `/usr/sbin` first.
-- To reproduce gap 5 on Ubuntu, install `mysql-server-core` on a `--keep`
-  copy (the image carries MariaDB from mariadb.org).
+  PATH. Cygwin perl 5.44 with Cygwin's PostgreSQL 18.6 and MariaDB 10.11.19.
+  Each Cygwin login shell starts cygserver and puts `/usr/sbin` first; the lab
+  README covers checking, stopping and restarting cygserver.
+- Ubuntu's MySQL: `sudo apt-get install -y mysql-server-core mysql-client-core`
+  on a `--keep` copy (it replaces the image's MariaDB from mariadb.org).
 - Keep your own timer on every run and investigate a hang before stopping it
-  (`~/systems/lab/README.md`, "Timeouts are the agent's job"). Test the
-  installed CPAN copy and this checkout separately: the images carry 0.000065
-  in site_perl, so use `-Ilib` (as `prove -l` does) for the checkout.
+  (`~/systems/lab/README.md`, "Timeouts are the agent's job"). The images
+  carry 0.000065 in site_perl, so use `-Ilib` (as `prove -l` does) to test this
+  checkout.
