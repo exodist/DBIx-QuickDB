@@ -1,5 +1,6 @@
 {{$NEXT}}
 
+    - On Cygwin, the PostgreSQL driver now reports itself not viable, naming cygserver, when System V shared memory is unavailable.
     - On Cygwin, native Windows database binaries on PATH are now ignored instead of being picked and failing to start.
     - MariaDB servers now start on Cygwin, which could not map the default 8T innodb_buffer_pool_size_max.
     - The MySQL driver now accepts distribution builds of Oracle MySQL (Ubuntu, Debian, Homebrew), not only builds calling themselves MySQL Community Server.

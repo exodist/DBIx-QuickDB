@@ -328,6 +328,10 @@ Native Windows database binaries cannot run a server under Cygwin, so
 directories under F</cygdrive> on C<$PATH> are ignored when looking for them;
 install the Cygwin packages instead.
 
+PostgreSQL needs System V shared memory, which Cygwin provides only while
+C<cygserver> runs. Without it the PostgreSQL driver reports itself not viable
+and says so.
+
 =back
 
 =head1 SOURCE

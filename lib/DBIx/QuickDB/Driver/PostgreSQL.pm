@@ -159,6 +159,10 @@ sub viable {
         push @bad => "PostgreSQL's initdb and postgres refuse to run as root (EUID 0); run as an unprivileged user";
     }
 
+    if (($spec->{bootstrap} || $spec->{autostart}) && $^O eq 'cygwin' && !$this->_cygwin_has_shm) {
+        push @bad => "PostgreSQL needs System V shared memory, which Cygwin provides only while cygserver runs (set it up with cygserver-config, start it with cygrunsrv -S cygserver)";
+    }
+
     if ($spec->{load_sql}) {
         push @bad => "'psql' command is missing, needed for load_sql" unless $check{psql} && -x $check{psql};
     }
@@ -441,6 +445,16 @@ sub catch_startup {
 
         sleep 0.01;
     }
+}
+
+# Without cygserver, Cygwin's shmget fails with ENOSYS and initdb dies with
+# "could not create shared memory segment". Probe what PostgreSQL needs.
+sub _cygwin_has_shm {
+    require IPC::SysV;
+    my $id = shmget(IPC::SysV::IPC_PRIVATE(), 4096, 0600);
+    return 0 unless defined $id;
+    shmctl($id, IPC::SysV::IPC_RMID(), 0);
+    return 1;
 }
 
 1;
