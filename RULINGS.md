@@ -13,6 +13,47 @@ for the next reader to judge whether the situation has changed.
 
 ---
 
+## 2026-10-18 — Distro builds of Oracle MySQL count as MySQL Community Server
+
+**Ruling: `MySQLCom` accepts any `mysqld -V` with a version that is neither
+MariaDB nor Percona**, not only builds that print "MySQL Community Server".
+No allow-list of distro markers.
+
+Evidence: Ubuntu 26.04's MySQL 8.4.11 prints `Ver 8.4.11-0ubuntu0.26.04.1 for
+Linux on x86_64 ((Ubuntu))` and was refused by every MySQL-family driver
+(`PLATFORM_GAPS.md`, gap 5). Debian, Homebrew and ports builds carry their own
+markers the same way, and Ubuntu is the common CI image.
+
+Rules out: requiring Oracle's own build; a list of known distro markers that
+needs upkeep.
+
+Revisit if: a MySQL-compatible fork that is not Oracle MySQL gets picked up as
+it and misbehaves.
+
+---
+
+## 2026-10-18 — Server drivers are unsupported on Strawberry Perl (MSWin32)
+
+**Ruling: declare it unsupported and fail cleanly.** PostgreSQL and the
+MySQL-family drivers report themselves not viable for bootstrap/autostart on
+MSWin32, and `Watcher->start` refuses before forking. No Windows watcher, no
+TCP/named-pipe transport. SQLite and DuckDB (no watcher) stay supported.
+
+Symptom it replaces: `POSIX::setsid not implemented on this architecture` in
+`Watcher::start`, after which the pseudo-forked child kept running the
+caller's code (duplicate output) and a retry died with `Did not get watcher
+pid!`. Seen in the owner's lab on Strawberry 5.24-5.42 (`PLATFORM_GAPS.md`,
+gap 1).
+
+Reason: no known user; full support means a second watcher mechanism, TCP
+with port picking for the MySQL family, signal-free shutdown, and a permanent
+Windows twin for every watcher change. Windows is already low priority
+(2026-08-15 ruling below). Adding support later breaks nobody.
+
+Revisit if: a real Strawberry user asks for it, or a pull request arrives.
+
+---
+
 ## 2026-08-15 — The Windows-only `t/Pool/sqlite.t` exit 255 is not pursued
 
 **Ruling: leave the failure on the CPAN Testers matrix.** Do not spend
