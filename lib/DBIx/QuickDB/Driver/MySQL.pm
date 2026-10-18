@@ -254,6 +254,12 @@ sub _default_config {
             'secure_file_priv'               => $dir,
             'default_storage_engine'         => 'InnoDB',
             'innodb_buffer_pool_size'        => '20M',
+
+            # MariaDB 10.11+ reserves address space for the maximum, default
+            # 8T, which Cygwin cannot map. The server raises the max to match
+            # a larger configured size on its own.
+            'loose-innodb_buffer_pool_size_max' => '20M',
+
             'key_buffer_size'                => '20M',
             'max_connections'                => '100',
             'server-id'                      => '1',
