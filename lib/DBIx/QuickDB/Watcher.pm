@@ -78,6 +78,10 @@ sub start {
     my $self = shift;
     return if $self->{+SERVER_PID};
 
+    # Pseudo-fork would keep running the caller's code in a second thread.
+    croak "DBIx::QuickDB::Watcher needs Unix process control (setsid, a real fork) and is not supported on MSWin32"
+        if $^O eq 'MSWin32';
+
     my ($rh, $wh);
     pipe($rh, $wh) or die "Could not open pipe: $!";
 

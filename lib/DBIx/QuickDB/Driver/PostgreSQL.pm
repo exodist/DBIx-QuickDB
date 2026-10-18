@@ -159,6 +159,11 @@ sub viable {
         push @bad => "PostgreSQL's initdb and postgres refuse to run as root (EUID 0); run as an unprivileged user";
     }
 
+    if ($spec->{bootstrap} || $spec->{autostart}) {
+        my $unsupported = $this->_watcher_unsupported_reason;
+        push @bad => $unsupported if $unsupported;
+    }
+
     if (($spec->{bootstrap} || $spec->{autostart}) && $^O eq 'cygwin' && !$this->_cygwin_has_shm) {
         push @bad => "PostgreSQL needs System V shared memory, which Cygwin provides only while cygserver runs (set it up with cygserver-config, start it with cygrunsrv -S cygserver)";
     }

@@ -375,6 +375,13 @@ sub _server_exit_status {
     return "exit value " . ($status >> 8);
 }
 
+# viable() reason for server drivers, which all run under the watcher.
+sub _watcher_unsupported_reason {
+    my $this = shift;
+    return undef unless $^O eq 'MSWin32';
+    return "Starting a " . $this->name . " server is not supported on MSWin32 (Strawberry Perl): the watcher that owns each server needs Unix process control";
+}
+
 sub started {
     my $self = shift;
 

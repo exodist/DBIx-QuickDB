@@ -322,6 +322,12 @@ by the name passed into C<build_db()>.
 
 =over 4
 
+=item MSWin32 (Strawberry Perl)
+
+Server drivers (PostgreSQL, MariaDB, MySQL, Percona) are not supported: every
+server runs under a watcher process that needs Unix process control. They
+report themselves not viable there. SQLite works.
+
 =item Cygwin
 
 Native Windows database binaries cannot run a server under Cygwin, so
