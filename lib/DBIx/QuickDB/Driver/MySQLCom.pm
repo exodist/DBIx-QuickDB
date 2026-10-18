@@ -40,7 +40,13 @@ sub verify_provider {
 
     my ($v, $stderr) = capture { system($bin, '-V') };
     return 1 if $v =~ m/$provider/i;
-    return 0;
+
+    # Distro builds of Oracle MySQL (Ubuntu, Debian, Homebrew, ports) print
+    # their own marker instead of the provider name. MariaDB and Percona always
+    # name themselves, so anything else is Oracle MySQL.
+    return 0 unless $provider eq __PACKAGE__->provider;
+    return 0 if $v =~ m/MariaDB|Percona/i;
+    return $v =~ m/\bVer\s+\d/ ? 1 : 0;
 }
 
 sub viable {
@@ -122,7 +128,6 @@ sub _default_config {
     return %config;
 }
 
-
 1;
 
 __END__
@@ -138,6 +143,11 @@ DBIx::QuickDB::Driver::MySQL - MySQL MySQL driver for DBIx::QuickDB.
 =head1 DESCRIPTION
 
 MySQL MySQL driver for L<DBIx::QuickDB>.
+
+Accepts Oracle's own builds and distribution builds of Oracle MySQL (Ubuntu,
+Debian, Homebrew and similar), which do not call themselves "MySQL Community
+Server". Any C<mysqld> that does not identify as MariaDB or Percona is treated
+as Oracle MySQL.
 
 =head1 SYNOPSIS
 
