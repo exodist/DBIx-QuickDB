@@ -4,8 +4,7 @@ use warnings;
 
 our $VERSION = '0.000066';
 
-use IPC::Cmd qw/can_run/;
-use DBIx::QuickDB::Util qw/strip_hash_defaults env_timeout/;
+use DBIx::QuickDB::Util qw/strip_hash_defaults env_timeout find_bin/;
 use Time::HiRes qw/sleep time/;
 use Scalar::Util qw/reftype/;
 
@@ -26,10 +25,10 @@ my ($INITDB, $CREATEDB, $POSTGRES, $PSQL, $DBDPG);
 BEGIN {
     local $@;
 
-    $INITDB   = can_run('initdb');
-    $CREATEDB = can_run('createdb');
-    $POSTGRES = can_run('postgres');
-    $PSQL     = can_run('psql');
+    $INITDB   = find_bin('initdb');
+    $CREATEDB = find_bin('createdb');
+    $POSTGRES = find_bin('postgres');
+    $PSQL     = find_bin('psql');
     $DBDPG    = eval { require DBD::Pg; 'DBD::Pg'};
 }
 

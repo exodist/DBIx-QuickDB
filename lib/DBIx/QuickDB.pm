@@ -318,6 +318,18 @@ by the name passed into C<build_db()>.
 
 =back
 
+=head1 PLATFORM NOTES
+
+=over 4
+
+=item Cygwin
+
+Native Windows database binaries cannot run a server under Cygwin, so
+directories under F</cygdrive> on C<$PATH> are ignored when looking for them;
+install the Cygwin packages instead.
+
+=back
+
 =head1 SOURCE
 
 The source code repository for DBIx-QuickDB can be found at
