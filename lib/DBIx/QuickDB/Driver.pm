@@ -520,13 +520,14 @@ sub _wait_for_connect {
     # original startup error.
     if ($watcher) {
         delete $self->{+WATCHER};
-        eval {
+        my $stopped = eval {
             $watcher->stop;
             $watcher->wait;
             my $socket = $self->socket;
             unlink($socket) if $socket && -S $socket;
             1;
-        } or warn $@;
+        };
+        warn $@ unless $stopped;
     }
 
     die $msg;

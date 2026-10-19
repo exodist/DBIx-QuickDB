@@ -58,7 +58,7 @@ subtest readiness_probe_disconnects => sub {
     my @connect_args;
 
     no warnings 'redefine';
-    local *DBIx::QuickDB::Driver::start = sub { $base_start_calls++; launched($_[0]) };
+    local *DBIx::QuickDB::Driver::start   = sub { $base_start_calls++; launched($_[0]) };
     local *DBIx::QuickDB::Driver::connect = sub {
         shift;
         @connect_args = @_;
@@ -81,7 +81,7 @@ subtest failed_probe_preserves_error_and_early_logs => sub {
     delete $db->{+DBIx::QuickDB::Driver::WATCHER()};
 
     no warnings 'redefine';
-    local *DBIx::QuickDB::Driver::start = sub { launched($_[0]) };
+    local *DBIx::QuickDB::Driver::start   = sub { launched($_[0]) };
     local *DBIx::QuickDB::Driver::connect = sub {
         die "DBI connect failed: Unix socket disappeared\n";
     };
