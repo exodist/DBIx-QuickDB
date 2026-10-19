@@ -5,7 +5,6 @@ use warnings;
 our $VERSION = '0.000066';
 
 use Carp qw/croak/;
-use IPC::Cmd qw/can_run/;
 use Capture::Tiny qw/capture/;
 use File::Basename qw/basename dirname/;
 use File::Spec;

@@ -4,7 +4,6 @@ use warnings;
 
 our $VERSION = '0.000066';
 
-use IPC::Cmd qw/can_run/;
 use Capture::Tiny qw/capture/;
 
 use parent 'DBIx::QuickDB::Driver::MySQL';
@@ -140,11 +139,11 @@ __END__
 
 =head1 NAME
 
-DBIx::QuickDB::Driver::MySQL - MySQL MySQL driver for DBIx::QuickDB.
+DBIx::QuickDB::Driver::MySQLCom - Oracle MySQL driver for DBIx::QuickDB.
 
 =head1 DESCRIPTION
 
-MySQL MySQL driver for L<DBIx::QuickDB>.
+Oracle MySQL driver for L<DBIx::QuickDB>.
 
 Accepts Oracle's own builds and distribution builds of Oracle MySQL (Ubuntu,
 Debian, Homebrew and similar), which do not call themselves "MySQL Community

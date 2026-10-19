@@ -478,9 +478,8 @@ sub _wait_for_connect {
 
     my $timeout = env_timeout(QDB_START_TIMEOUT => 10);
     my $start = time;
-    my ($dbh, $err);
+    my ($dbh, $err, $ok);
     while (1) {
-        my $ok;
         {
             local $@;
             $ok = eval {
@@ -502,7 +501,7 @@ sub _wait_for_connect {
         sleep 0.01;
     }
 
-    unless ($err) {
+    if ($ok) {
         $dbh->disconnect;
         return;
     }
@@ -527,7 +526,7 @@ sub _wait_for_connect {
             my $socket = $self->socket;
             unlink($socket) if $socket && -S $socket;
             1;
-        };
+        } or warn $@;
     }
 
     die $msg;
