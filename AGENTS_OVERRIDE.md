@@ -65,23 +65,15 @@ separate decision, not part of adopting the shared rules.
 
 ### perltidy
 
-> **Config: project-local**
+> **Config: shared**
 
-The file is `perltidyrc` at the project root — **no leading dot**, so
-`perltidy` does not pick it up automatically. Pass it explicitly:
+`.perltidyrc` at the project root is a byte-for-byte copy of
+`~/projects/Agents/templates/perltidyrc`; `perltidy -b <file>` picks it up.
 
-```
-perltidy -b --pro=perltidyrc <file>
-```
-
-Differences from `~/projects/Agents/templates/perltidyrc`:
-
-- Adds `--entab-leading-whitespace=4`.
-- Omits `--opening-token-right`, `--converge`, `--extended-syntax`,
-  `--no-outdent-labels`, and `--wn`.
-
-Reason: pre-existing configuration the shipped code was formatted with.
-Adopting the shared file would reflow files nobody is otherwise editing.
+The code has always been space-indented. The earlier project-local
+`perltidyrc` carried `--entab-leading-whitespace=4`, which turned every tidied
+file to tabs, so it was replaced (owner, 2026-10-18). Untouched files were not
+retro-tidied; they come into line when next edited.
 
 ---
 
