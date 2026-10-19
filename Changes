@@ -1,5 +1,7 @@
 {{$NEXT}}
 
+0.000066  2026-10-18 20:22:29-07:00 America/Los_Angeles
+
     - PostgreSQL start() on an already-running server is now a no-op instead of probing it, which could stop a server whose connections were all in use.
     - MariaDB, MySQL and Percona start() now returns only once the server accepts connections, not merely once its socket file exists.
     - On MSWin32 (Strawberry Perl) the server drivers now report themselves not viable instead of crashing in the watcher and running caller code twice.
