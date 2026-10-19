@@ -1,5 +1,6 @@
 {{$NEXT}}
 
+    - MariaDB, MySQL and Percona start() now returns only once the server accepts connections, not merely once its socket file exists.
     - On MSWin32 (Strawberry Perl) the server drivers now report themselves not viable instead of crashing in the watcher and running caller code twice.
     - On Cygwin, the PostgreSQL driver now reports itself not viable, naming cygserver, when System V shared memory is unavailable.
     - On Cygwin, native Windows database binaries on PATH are now ignored instead of being picked and failing to start.

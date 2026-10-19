@@ -446,6 +446,17 @@ sub start_command {
     return ($self->server_bin, "--defaults-file=$cfg_file", '--skip-grant-tables');
 }
 
+# The 'mysql' schema exists from install time; 'quickdb' may not yet (MySQL's
+# --initialize bootstrap starts the server before loading the SQL creating it).
+sub start {
+    my $self = shift;
+
+    $self->SUPER::start(@_);
+    $self->_wait_for_connect('mysql');
+
+    return;
+}
+
 sub connect_string {
     my $self = shift;
     my ($db_name) = @_;

@@ -464,6 +464,69 @@ sub start {
     return;
 }
 
+# The socket file exists before the server accepts on it, so a connect right
+# after it appears can be refused. Retry a real connection (the base connect,
+# not a driver's startup-tolerant override) until one works.
+sub _wait_for_connect {
+    my $self = shift;
+    my ($db_name) = @_;
+
+    my $timeout = env_timeout(QDB_START_TIMEOUT => 10);
+    my $start = time;
+    my ($dbh, $err);
+    while (1) {
+        my $ok;
+        {
+            local $@;
+            $ok = eval {
+                $dbh = $self->DBIx::QuickDB::Driver::connect(
+                    $db_name,
+                    AutoCommit => 1,
+                    RaiseError => 1,
+                    PrintError => 0,
+                );
+                1;
+            };
+            $err = $ok ? undef : $@;
+        }
+
+        last if $ok;
+        last unless -S $self->socket;
+        last if time - $start > $timeout;
+        sleep 0.01;
+    }
+
+    unless ($err) {
+        $dbh->disconnect;
+        return;
+    }
+
+    my $watcher    = $self->{+WATCHER};
+    my $launch_log = $watcher ? $self->_read_file($watcher->log_file) : '';
+    my $error_log  = $self->read_error_log;
+
+    my $msg = $err;
+    $msg .= "\n=== server launch log ===\n$launch_log" if length $launch_log;
+    $msg .= "\n=== error log ===\n$error_log"          if length $error_log;
+
+    # A failed start must not leave the object permanently reporting
+    # started() merely because it still holds a watcher. Stop and reap the
+    # server without stop()'s checkpoint (it never became ready), keeping the
+    # original startup error.
+    if ($watcher) {
+        delete $self->{+WATCHER};
+        eval {
+            $watcher->stop;
+            $watcher->wait;
+            my $socket = $self->socket;
+            unlink($socket) if $socket && -S $socket;
+            1;
+        };
+    }
+
+    die $msg;
+}
+
 # Disconnect this process's DBI handles to this instance's server. Must run
 # before any teardown signal: a connected client stalls a graceful shutdown
 # (PostgreSQL's smart shutdown waits for clients INDEFINITELY, mysqld several
@@ -774,7 +837,8 @@ true then the database directory will be deleted when the program ends.
 =item $db->start
 
 Start the database. Most drivers will make this a no-op if the db is already
-running.
+running. The PostgreSQL and MySQL-family drivers return only once the server
+accepts connections.
 
 =item $db->stop
 
