@@ -375,10 +375,13 @@ sub _server_exit_status {
     return "exit value " . ($status >> 8);
 }
 
-# viable() reason for server drivers, which all run under the watcher.
+# viable() reason for server drivers, which all run under the watcher. Only
+# starting a server needs one.
 sub _watcher_unsupported_reason {
     my $this = shift;
+    my ($spec) = @_;
     return undef unless $^O eq 'MSWin32';
+    return undef unless $spec->{bootstrap} || $spec->{autostart};
     return "Starting a " . $this->name . " server is not supported on MSWin32 (Strawberry Perl): the watcher that owns each server needs Unix process control";
 }
 
@@ -466,7 +469,9 @@ sub start {
 
 # The socket file exists before the server accepts on it, so a connect right
 # after it appears can be refused. Retry a real connection (the base connect,
-# not a driver's startup-tolerant override) until one works.
+# not a driver's startup-tolerant override) until one works. A failure appends
+# the launch log too: errors from before a server's own logging starts (such as
+# resource exhaustion, which test helpers match on) land only there.
 sub _wait_for_connect {
     my $self = shift;
     my ($db_name) = @_;
@@ -491,6 +496,7 @@ sub _wait_for_connect {
         }
 
         last if $ok;
+        last if $self->_server_exit_status;
         last unless -S $self->socket;
         last if time - $start > $timeout;
         sleep 0.01;

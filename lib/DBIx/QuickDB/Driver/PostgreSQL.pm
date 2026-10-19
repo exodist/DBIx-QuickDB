@@ -159,10 +159,7 @@ sub viable {
         push @bad => "PostgreSQL's initdb and postgres refuse to run as root (EUID 0); run as an unprivileged user";
     }
 
-    if ($spec->{bootstrap} || $spec->{autostart}) {
-        my $unsupported = $this->_watcher_unsupported_reason;
-        push @bad => $unsupported if $unsupported;
-    }
+    push @bad => $this->_watcher_unsupported_reason($spec) // ();
 
     if (($spec->{bootstrap} || $spec->{autostart}) && $^O eq 'cygwin' && !$this->_cygwin_has_shm) {
         push @bad => "PostgreSQL needs System V shared memory, which Cygwin provides only while cygserver runs (set it up with cygserver-config, start it with cygrunsrv -S cygserver)";
@@ -240,16 +237,11 @@ sub write_config {
 # remaining startup work (notably semget() on SysV-IPC platforms), and remove
 # it again after the base start() has returned.
 #
-# Confirm readiness with a real connection to the always-present postgres
-# database.  A healthy postmaster can briefly refuse even that connection, so
-# retry while its socket still exists, up to the same startup timeout.  If the
-# socket vanishes or the timeout expires, preserve the last DBI exception and
-# append both server logs.  Failures before the logging collector starts are
-# written only to the watcher's launch log; including it also lets test helpers
-# recognize an exact resource-exhaustion error without treating an ordinary
-# connection failure as an environmental skip.
+# Readiness is therefore confirmed with a real connection to the always-present
+# postgres database.
 sub start {
     my $self = shift;
+    return if $self->started;
 
     $self->SUPER::start(@_);
     $self->_wait_for_connect('postgres');

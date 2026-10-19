@@ -27,7 +27,8 @@ this architecture`, and the pseudo-forked child kept running the caller's code
 Ruled unsupported (`RULINGS.md`, 2026-10-18). PostgreSQL and the MySQL-family
 drivers return "Starting a ... server is not supported on MSWin32" from
 `viable()` for bootstrap/autostart (`Driver::_watcher_unsupported_reason`), and
-`Watcher->start` croaks before forking. SQLite is unaffected.
+`Watcher->start` croaks before forking. SQLite and DuckDB (no watcher) are
+unaffected.
 
 If the ruling is ever revisited, support needs more than a Windows watcher:
 

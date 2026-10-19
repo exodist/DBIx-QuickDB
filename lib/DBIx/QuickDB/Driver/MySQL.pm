@@ -450,6 +450,7 @@ sub start_command {
 # --initialize bootstrap starts the server before loading the SQL creating it).
 sub start {
     my $self = shift;
+    return if $self->started;
 
     $self->SUPER::start(@_);
     $self->_wait_for_connect('mysql');

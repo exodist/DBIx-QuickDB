@@ -166,10 +166,7 @@ sub viable {
     push @bad => "Could not load either 'DBD::MariaDB' or 'DBD::mysql', needed for everything"
         unless $this->dbd_driver;
 
-    if ($spec->{bootstrap} || $spec->{autostart}) {
-        my $unsupported = $this->_watcher_unsupported_reason;
-        push @bad => $unsupported if $unsupported;
-    }
+    push @bad => $this->_watcher_unsupported_reason($spec) // ();
 
     if (!keys %{$this->provider_info}) {
         push @bad => "Installed MySQL is not " . $this->provider;

@@ -326,7 +326,8 @@ by the name passed into C<build_db()>.
 
 Server drivers (PostgreSQL, MariaDB, MySQL, Percona) are not supported: every
 server runs under a watcher process that needs Unix process control. They
-report themselves not viable there. SQLite works.
+report themselves not viable there. SQLite and DuckDB, which need no watcher,
+are not affected.
 
 =item Cygwin
 
