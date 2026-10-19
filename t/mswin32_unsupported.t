@@ -32,7 +32,8 @@ for my $class (@drivers) {
 
 subtest watcher_refuses_before_forking => sub {
     local $^O = 'MSWin32';
-    my $watcher = bless({}, 'DBIx::QuickDB::Watcher');
+    # Owned by no live process, so its DESTROY has nothing to tear down.
+    my $watcher = bless({master_pid => 0}, 'DBIx::QuickDB::Watcher');
     like(
         dies { $watcher->start },
         qr/not supported on MSWin32/,

@@ -21,7 +21,9 @@ for my $dir (qw/first second/) {
 open(my $fh, '>', "$root/first/qdb-noexec") or die "open: $!";
 close($fh);
 
-for my $os ($^O, 'cygwin') {
+# A copy: $os aliasing $^O itself would be blanked by the local below.
+my $native = $^O;
+for my $os ($native, 'cygwin') {
     subtest "as $os" => sub {
         local $^O = $os;
         local $ENV{PATH} = "/cygdrive/c/qdb-missing::$root/first:$root/second";
