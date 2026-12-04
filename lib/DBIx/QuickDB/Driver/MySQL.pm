@@ -525,6 +525,37 @@ given, only that DBD is used, and
 C<viable()> reports the driver not viable if it cannot be loaded. When not
 given, DBD::MariaDB is used if installed, otherwise DBD::mysql.
 
+Without C<dbd_driver>, an environment variable can name a DBD to try before
+that default order:
+
+    QDB_MYSQLD_DBD=DBD::mysql prove -l t/
+
+=over 4
+
+=item * MariaDB servers read C<QDB_MARIADB_DBD>, then C<QDB_MYSQLD_DBD>.
+
+=item * MySQL Community servers read C<QDB_MYSQLD_DBD>.
+
+=item * Percona servers read C<QDB_PERCONA_DBD>, then C<QDB_MYSQLD_DBD>.
+
+=back
+
+If the named DBD is not DBD::MariaDB or DBD::mysql, or cannot be loaded, it is
+skipped.
+
+=back
+
+=head1 NOTES
+
+=over 4
+
+=item 1.
+
+The generic C<MySQL> driver tries MariaDB, then MySQL Community, then Percona,
+and takes the first whose server binary is anywhere on C<PATH>. A MariaDB later
+in C<PATH> wins over a MySQL or Percona install that comes first. Name
+C<MariaDB>, C<MySQLCom> or C<Percona> as the driver to pick one.
+
 =back
 
 =head1 RUNNING AS ROOT

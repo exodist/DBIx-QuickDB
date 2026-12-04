@@ -87,12 +87,26 @@ must never leak into shipped code.
 
 On Unix each test file runs up to `QDB_INSTALL_JOBS` (default 4) install
 children at once, and `prove -j16` runs 16 files at once, so the worst-case
-fan-out is ~64 install children, each with its own database server and
-watcher. That is measured-fine on the primary dev box (~2.5 minute suite). On
-a smaller machine lower one or both knobs (`QDB_INSTALL_JOBS=2` and/or `-j8`);
-System V IPC (PostgreSQL semaphores) and RAM are what bite first. The MSWin32
-external-process path runs a test file's installs sequentially and ignores
-`QDB_INSTALL_JOBS`; `prove` still runs separate test files concurrently.
+fan-out is ~64 install children, each with its own database server and watcher.
+With a few installs, the default fan-out ran fine on the primary dev box (~2.5
+minute suite). With many installs, or on a smaller machine, lower one or both
+knobs (`QDB_INSTALL_JOBS=2` and/or `-j8`). System V IPC (PostgreSQL semaphores)
+and RAM are what bite first.
+
+Measured 2026-12-02 with 27 installs under `~/dbs` (13 MySQL-family, 14
+PostgreSQL) plus the system MariaDB and PostgreSQL: the default fan-out
+(`-j16`, `QDB_INSTALL_JOBS=4`) went over a 32G memory cap and was killed.
+`QDB_INSTALL_JOBS=2` with `-j8` passed with a 22.0G memory peak, in about 15
+minutes. With that many installs, run:
+
+```
+~/projects/Agents/bin/agent-test-lock --timeout 1200 --memory-max 32G -- \
+    env QDB_INSTALL_JOBS=2 prove --timer -Ilib -j8 -r t/
+```
+
+The MSWin32 external-process path runs a test file's installs one at a time
+and ignores `QDB_INSTALL_JOBS`. `prove` still runs separate test files
+concurrently.
 
 A healthy suite peaks around 16G of tmpfs and returns `/tmp` to a few hundred
 MB when it exits normally. Anything else means debris from an earlier crashed

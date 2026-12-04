@@ -277,6 +277,9 @@ Either L<DBD::MariaDB> or L<DBD::mysql>. When given, only that DBD is used, and
 C<viable()> reports the driver not viable if it cannot be loaded. When not
 given, DBD::MariaDB is used if installed, otherwise DBD::mysql.
 
+Without C<dbd_driver>, C<QDB_MARIADB_DBD> or C<QDB_MYSQLD_DBD> can name a DBD to
+try first. See C<dbd_driver> in L<DBIx::QuickDB::Driver::MySQL>.
+
 =back
 
 =head1 BOOTSTRAP REQUIRES THE VENDOR INSTALLER
@@ -350,6 +353,11 @@ config file at all by default.
 
 This is mainly used to allow this dists test suite to pass on systems where
 FIPS is required and enforced.
+
+=head2 QDB_MARIADB_SSL_FIPS
+
+The same as C<QDB_MYSQL_SSL_FIPS>, for MariaDB servers only. When both are set,
+this one is used.
 
 =head1 SOURCE
 

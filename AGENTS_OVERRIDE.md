@@ -85,7 +85,8 @@ Each entry is a real difference from the shared rules. Entries marked
 ### Test-run timeout
 
 Universal: 300 seconds for a concurrent run.
-Here: 600 seconds, recorded in `AGENTS.md` as the canonical command.
+Here: 600 seconds, recorded in `AGENTS.md` as the canonical command, and 1200
+seconds for the reduced fan-out command `AGENTS.md` gives for many installs.
 Reason: the suite genuinely runs ~5 minutes at `-j16` with the `~/dbs`
 per-install fan-out. `TESTING.md` explicitly allows this for database suites.
 

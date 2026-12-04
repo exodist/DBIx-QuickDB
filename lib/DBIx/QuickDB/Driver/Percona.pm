@@ -43,6 +43,9 @@ Either L<DBD::MariaDB> or L<DBD::mysql>. When given, only that DBD is used, and
 C<viable()> reports the driver not viable if it cannot be loaded. When not
 given, DBD::MariaDB is used if installed, otherwise DBD::mysql.
 
+Without C<dbd_driver>, C<QDB_PERCONA_DBD> or C<QDB_MYSQLD_DBD> can name a DBD to
+try first. See C<dbd_driver> in L<DBIx::QuickDB::Driver::MySQL>.
+
 =back
 
 =head1 ENVIRONMENT VARIABLES
