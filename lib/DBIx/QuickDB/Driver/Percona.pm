@@ -39,8 +39,9 @@ See L<DBIx::QuickDB>.
 
 =item dbd_driver => $DRIVER
 
-Should be either L<DBD::mysql> or L<DBD::MariaDB>. If not specified then
-DBD::mysql is preferred with a fallback to DBD::MariaDB.
+Either L<DBD::MariaDB> or L<DBD::mysql>. When given, only that DBD is used, and
+C<viable()> reports the driver not viable if it cannot be loaded. When not
+given, DBD::MariaDB is used if installed, otherwise DBD::mysql.
 
 =back
 

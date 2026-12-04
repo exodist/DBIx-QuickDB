@@ -1,5 +1,9 @@
 {{$NEXT}}
 
+    - The MySQL, MariaDB and Percona drivers now use only the DBD named by dbd_driver, and viable() reports them not viable when that DBD cannot be loaded.
+    - The Percona driver now honors QDB_PERCONA_DBD, which it ignored, and tries it before QDB_MYSQLD_DBD.
+    - dbd_driver refuses any name other than DBD::MariaDB or DBD::mysql. Other names used to connect through DBD::mysql.
+
 0.000066  2026-10-18 20:22:29-07:00 America/Los_Angeles
 
     - PostgreSQL start() on an already-running server is now a no-op instead of probing it, which could stop a server whose connections were all in use.

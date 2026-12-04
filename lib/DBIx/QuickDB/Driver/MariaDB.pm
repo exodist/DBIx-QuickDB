@@ -162,8 +162,7 @@ sub viable {
 
     my @bad;
 
-    push @bad => "Could not load either 'DBD::MariaDB' or 'DBD::mysql', needed for everything"
-        unless $this->dbd_driver;
+    push @bad => $this->_dbd_driver_error($spec) // ();
 
     push @bad => $this->_watcher_unsupported_reason($spec) // ();
 
@@ -274,8 +273,9 @@ See L<DBIx::QuickDB>.
 
 =item dbd_driver => $DRIVER
 
-Should be either L<DBD::mysql> or L<DBD::MariaDB>. If not specified then
-DBD::MariaDB is preferred with a fallback to DBD::MySQL.
+Either L<DBD::MariaDB> or L<DBD::mysql>. When given, only that DBD is used, and
+C<viable()> reports the driver not viable if it cannot be loaded. When not
+given, DBD::MariaDB is used if installed, otherwise DBD::mysql.
 
 =back
 
